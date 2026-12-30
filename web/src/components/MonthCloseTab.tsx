@@ -97,6 +97,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
   >("reversal");
   const [adjTargetPeriod, setAdjTargetPeriod] = useState("");
   const [adjAmountRupees, setAdjAmountRupees] = useState("");
+  const [adjPaymentMode, setAdjPaymentMode] = useState<"bank" | "cash">("bank");
   const [adjReason, setAdjReason] = useState("");
   const [reasonModal, setReasonModal] = useState<{
     mode: "reject" | "reopen" | "reject_adj";
@@ -323,6 +324,9 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
           targetPeriod: adjTargetPeriod.trim() || undefined,
           openPeriod: period,
           amountPaise,
+          ...(adjKind === "reversal" || adjKind === "advance_refund"
+            ? { paymentMode: adjPaymentMode }
+            : {}),
           reason: adjReason.trim(),
         }),
       });
@@ -734,6 +738,19 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                 placeholder="None (optional)"
               />
             </div>
+            {(adjKind === "reversal" || adjKind === "advance_refund") && (
+              <div>
+                <label className={labelCls}>Bank / Cash Mode</label>
+                <select
+                  value={adjPaymentMode}
+                  onChange={(e) => setAdjPaymentMode(e.target.value as "bank" | "cash")}
+                  className={inputCls}
+                >
+                  <option value="bank">Bank / UPI / Cheque</option>
+                  <option value="cash">Cash</option>
+                </select>
+              </div>
+            )}
           </div>
           <div>
             <label className={labelCls}>{t("common.reason")} ({t("common.required")})</label>

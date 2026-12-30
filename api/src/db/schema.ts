@@ -679,6 +679,7 @@ export const billingAdjustments = sqliteTable(
     targetPeriod: text("target_period"),
     openPeriod: text("open_period").notNull(),
     amountPaise: integer("amount_paise").notNull(),
+    paymentMode: text("payment_mode").notNull().default("bank"), // bank | cash
     reason: text("reason").notNull(),
     status: text("status").notNull().default("proposed"), // proposed | approved | rejected
     proposedBy: text("proposed_by")

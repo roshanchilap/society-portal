@@ -626,26 +626,30 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
   assert.equal(recalc.status, 200);
   assert.equal(recalc.data.version, 2);
 
-  // 4) Closed-month reversal semantics (debit in open month, never credit/advance)
+  // 4) Closed-month reversal semantics (debit in open month, never credit/advance, bank/cash outflow in open month)
   sqlite.exec(`
     INSERT INTO societies (id, slug, name, address, city, status, settings_json, created_at)
     VALUES ('soc3', 'rev-chs', 'Reversal CHS', '3 Main Rd', 'Pune', 'active', '{"penaltyMode":"fixed_monthly","lateFeePaise":10000,"dueMode":"end_of_month"}', '${now}');
     INSERT INTO flats (id, society_id, flat_no, floor, type, area_sqft, status) VALUES
       ('r101', 'soc3', '101', 1, '1BHK', 650, 'occupied'),
-      ('r102', 'soc3', '102', 1, '1BHK', 650, 'occupied');
+      ('r102', 'soc3', '102', 1, '1BHK', 650, 'occupied'),
+      ('r103', 'soc3', '103', 1, '1BHK', 650, 'occupied');
   `);
   insUser.run("u3-chair", "9200000001", "Chair Three", pwHash, now);
   insUser.run("u3-treas", "9200000002", "Treasurer Three", pwHash, now);
+  insUser.run("u3-sec", "9200000003", "Secretary Three", pwHash, now);
   sqlite.exec(`
     INSERT INTO society_members (id, society_id, user_id, flat_id, role, is_primary, valid_from) VALUES
       ('m3-chair', 'soc3', 'u3-chair', 'r101', 'chairman', 1, '${now}'),
-      ('m3-treas', 'soc3', 'u3-treas', 'r102', 'treasurer', 1, '${now}');
+      ('m3-treas', 'soc3', 'u3-treas', 'r102', 'treasurer', 1, '${now}'),
+      ('m3-sec', 'soc3', 'u3-sec', 'r103', 'secretary', 1, '${now}');
   `);
   const login3 = async (mobile) =>
     (await req("/api/auth/login", "POST", null, { societySlug: "rev-chs", mobile, password: "pass1234" }))
       .data.token;
   const chair3 = await login3("9200000001");
   const treas3 = await login3("9200000002");
+  const sec3 = await login3("9200000003");
 
   await req("/api/billing/charge-heads", "POST", treas3, {
     name: "Maintenance",
@@ -653,9 +657,12 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
     defaultAmountPaise: 180000,
   });
 
-  // Dec 2026: bill ₹1,800, pay ₹1,000 verified, close Dec with ₹800 arrears
+  // Dec 2026: r101 pays ₹1,000 + r102 pays ₹2,000 + r103 pays ₹1,800 = ₹4,800 bank; close Dec
   assert.equal((await req("/api/billing/generate", "POST", treas3, { period: "2026-12" })).status, 201);
-  const decBill3 = (await req("/api/billing/bills?period=2026-12", "GET", chair3)).data.bills.find((b) => b.flatNo === "101");
+  const decBills3 = (await req("/api/billing/bills?period=2026-12", "GET", chair3)).data.bills;
+  const decBill3 = decBills3.find((b) => b.flatNo === "101");
+  const decBill3_102 = decBills3.find((b) => b.flatNo === "102");
+  const decBill3_103 = decBills3.find((b) => b.flatNo === "103");
   const decPay3 = await req("/api/billing/payments", "POST", chair3, {
     flatId: "r101",
     billId: decBill3.id,
@@ -663,16 +670,55 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
     method: "upi",
     utr: "202612000101",
   });
-  assert.equal(decPay3.status, 201);
+  const decPay3_102 = await req("/api/billing/payments", "POST", treas3, {
+    flatId: "r102",
+    billId: decBill3_102.id,
+    amountPaise: 200000,
+    method: "upi",
+    utr: "202612000102",
+  });
+  const decPay3_103 = await req("/api/billing/payments", "POST", chair3, {
+    flatId: "r103",
+    billId: decBill3_103.id,
+    amountPaise: 180000,
+    method: "upi",
+    utr: "202612000103",
+  });
   assert.equal(
     (await req(`/api/billing/payments/${decPay3.data.payment.id}/verify`, "POST", treas3, { action: "verify" })).status,
+    200,
+  );
+  assert.equal(
+    (await req(`/api/billing/payments/${decPay3_102.data.payment.id}/verify`, "POST", chair3, { action: "verify" })).status,
+    200,
+  );
+  assert.equal(
+    (await req(`/api/billing/payments/${decPay3_103.data.payment.id}/verify`, "POST", treas3, { action: "verify" })).status,
     200,
   );
   const closeDec3 = await req("/api/billing/month-close/propose", "POST", treas3, { period: "2026-12" });
   assert.equal(closeDec3.status, 201);
   assert.equal((await req(`/api/billing/month-close/${closeDec3.data.id}/approve`, "POST", chair3)).status, 200);
+  const decMcCheck = await req("/api/billing/month-close?period=2026-12", "GET", chair3);
+  assert.equal(decMcCheck.data.closings[0].totals.bankBalancePaise, 480000);
 
-  // Jan 2027: bill ₹1,800 + arrears ₹800 + penalty ₹100 = ₹2,700 due
+  // Role check: secretary cannot propose/approve close or adjustments (403)
+  assert.equal((await req("/api/billing/month-close/propose", "POST", sec3, { period: "2027-01" })).status, 403);
+  assert.equal(
+    (
+      await req("/api/billing/adjustments", "POST", sec3, {
+        flatId: "r101",
+        kind: "reversal",
+        targetPeriod: "2026-12",
+        openPeriod: "2027-01",
+        amountPaise: 10000,
+        reason: "Not allowed",
+      })
+    ).status,
+    403,
+  );
+
+  // Jan 2027: r101 bill ₹1,800 + arrears ₹800 + penalty ₹100 = ₹2,700 due; Jan bank starts at ₹4,800
   assert.equal((await req("/api/billing/generate", "POST", treas3, { period: "2027-01" })).status, 201);
   const janBill3Before = (await req("/api/billing/bills?period=2027-01", "GET", chair3)).data.bills.find((b) => b.flatNo === "101");
   assert.equal(
@@ -680,7 +726,7 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
     270000,
   );
 
-  // Propose + approve reversal of ₹1,000 in Jan 2027 -> Jan due becomes ₹3,700 (370000 paise)
+  // Propose + approve reversal of ₹1,000 in Jan 2027 -> Jan due becomes ₹3,700 AND Jan bank drops ₹4,800 -> ₹3,800 (Dec snapshot stays ₹4,800)
   const revAdj = await req("/api/billing/adjustments", "POST", treas3, {
     flatId: "r101",
     kind: "reversal",
@@ -691,7 +737,18 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
   });
   assert.equal(revAdj.status, 201);
   assert.equal((await req(`/api/billing/adjustments/${revAdj.data.id}/approve`, "POST", treas3)).status, 403);
-  assert.equal((await req(`/api/billing/adjustments/${revAdj.data.id}/approve`, "POST", chair3)).status, 200);
+  // Concurrent/double approve: only one succeeds (200), second gets 409
+  const [revApp1, revApp2] = await Promise.all([
+    req(`/api/billing/adjustments/${revAdj.data.id}/approve`, "POST", chair3),
+    req(`/api/billing/adjustments/${revAdj.data.id}/approve`, "POST", chair3),
+  ]);
+  assert.deepEqual([revApp1.status, revApp2.status].sort(), [200, 409]);
+
+  const janMc3 = await req("/api/billing/month-close?period=2027-01", "GET", chair3);
+  assert.equal(janMc3.data.livePreview.totals.bankBalancePaise, 380000);
+  const decMc3 = await req("/api/billing/month-close?period=2026-12", "GET", chair3);
+  assert.equal(decMc3.data.closings[0].totals.bankBalancePaise, 480000);
+  assert.equal(decMc3.data.closings[0].flatSnapshots.find((f) => f.flatNo === "101").closingArrearsPaise, 80000);
 
   const janBill3After = (await req("/api/billing/bills?period=2027-01", "GET", chair3)).data.bills.find((b) => b.flatNo === "101");
   assert.equal(janBill3After.paidPaise, 0);
@@ -701,12 +758,10 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
     370000,
   );
 
-  // Flat advancePaise remains 0 and Dec closed snapshot remains unchanged (₹800 arrears)
+  // Flat advancePaise remains 0
   const flat3Row = sqlite.prepare("SELECT advance_paise, pending_debit_paise FROM flats WHERE id = 'r101'").get();
   assert.equal(flat3Row.advance_paise, 0);
   assert.equal(flat3Row.pending_debit_paise, 0);
-  const decMc3 = await req("/api/billing/month-close?period=2026-12", "GET", chair3);
-  assert.equal(decMc3.data.closings[0].flatSnapshots.find((f) => f.flatNo === "101").closingArrearsPaise, 80000);
 
   // Audit entry records oldBalancePaise=270000 -> newBalancePaise=370000
   const audit3 = (await req("/api/directory/audit-log?limit=20", "GET", chair3)).data.logs;
@@ -716,13 +771,28 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
   assert.equal(revDiff.oldBalancePaise, 270000);
   assert.equal(revDiff.newBalancePaise, 370000);
 
-  // No-open-bill reversal case: propose + approve ₹500 reversal for 2027-02 BEFORE 2027-02 bill exists
+  // Unknown-mode reversal without targetPeriod requires paymentMode (400 if omitted)
+  assert.equal(
+    (
+      await req("/api/billing/adjustments", "POST", treas3, {
+        flatId: "r101",
+        kind: "reversal",
+        openPeriod: "2027-02",
+        amountPaise: 50000,
+        reason: "Missing mode",
+      })
+    ).status,
+    400,
+  );
+
+  // No-open-bill reversal case (with explicit paymentMode: 'bank'): propose + approve ₹500 reversal for 2027-02 BEFORE 2027-02 bill exists
   const revNoBill = await req("/api/billing/adjustments", "POST", treas3, {
     flatId: "r101",
     kind: "reversal",
     targetPeriod: "2026-12",
     openPeriod: "2027-02",
     amountPaise: 50000,
+    paymentMode: "bank",
     reason: "Late fee reversal before Feb bill",
   });
   assert.equal(revNoBill.status, 201);

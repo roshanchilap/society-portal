@@ -1312,18 +1312,26 @@ async function buildMonthSnapshot(
     .filter((e) => e.paymentMode === "cash")
     .reduce((s, e) => s + e.amountPaise, 0);
 
-  const periodRefunds = await db
-    .select({ amountPaise: billingAdjustments.amountPaise })
+  const periodOutflows = await db
+    .select({
+      amountPaise: billingAdjustments.amountPaise,
+      paymentMode: billingAdjustments.paymentMode,
+    })
     .from(billingAdjustments)
     .where(
       and(
         eq(billingAdjustments.societyId, societyId),
         eq(billingAdjustments.openPeriod, period),
         eq(billingAdjustments.status, "approved"),
-        eq(billingAdjustments.kind, "advance_refund"),
+        inArray(billingAdjustments.kind, ["advance_refund", "reversal"]),
       ),
     );
-  const refundOutflowPaise = periodRefunds.reduce((s, r) => s + r.amountPaise, 0);
+  const bankOutflowPaise = periodOutflows
+    .filter((r) => r.paymentMode !== "cash")
+    .reduce((s, r) => s + r.amountPaise, 0);
+  const cashOutflowPaise = periodOutflows
+    .filter((r) => r.paymentMode === "cash")
+    .reduce((s, r) => s + r.amountPaise, 0);
 
   let totalBilledPaise = 0;
   let totalPenaltyPaise = 0;
@@ -1382,8 +1390,9 @@ async function buildMonthSnapshot(
     totalAdvancePaise,
     totalExpensesPaise,
     bankBalancePaise:
-      (prevTotals.bankBalancePaise ?? 0) + bankInflowPaise - bankExpensesPaise - refundOutflowPaise,
-    cashBalancePaise: (prevTotals.cashBalancePaise ?? 0) + cashInflowPaise - cashExpensesPaise,
+      (prevTotals.bankBalancePaise ?? 0) + bankInflowPaise - bankExpensesPaise - bankOutflowPaise,
+    cashBalancePaise:
+      (prevTotals.cashBalancePaise ?? 0) + cashInflowPaise - cashExpensesPaise - cashOutflowPaise,
   };
 
   return { totals, flatSnapshots };
@@ -1725,10 +1734,20 @@ billingRoutes.post("/month-close/:id/approve", requireRole("chairman", "treasure
     }
   }
 
-  await db
+  const [claimedClose] = await db
     .update(monthClosings)
     .set({ status: "approved", approvedBy: auth.sub, approvedAt: now })
-    .where(eq(monthClosings.id, id));
+    .where(
+      and(
+        eq(monthClosings.societyId, auth.societyId),
+        eq(monthClosings.id, id),
+        eq(monthClosings.status, "proposed"),
+      ),
+    )
+    .returning({ id: monthClosings.id });
+  if (!claimedClose) {
+    return c.json({ error: "CONFLICT", message: "Closing is already processed" }, 409);
+  }
 
   await writeAuditLog(db, {
     societyId: auth.societyId,
@@ -2076,6 +2095,7 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
     targetPeriod?: string;
     openPeriod?: string;
     amountPaise?: number;
+    paymentMode?: "bank" | "cash";
     reason?: string;
   }>();
 
@@ -2087,6 +2107,9 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
       { error: "BAD_REQUEST", message: "flatId, kind, positive amountPaise, and reason are required" },
       400,
     );
+  }
+  if (body.paymentMode && body.paymentMode !== "bank" && body.paymentMode !== "cash") {
+    return c.json({ error: "BAD_REQUEST", message: "paymentMode must be 'bank' or 'cash'" }, 400);
   }
 
   const db = drizzle(c.env.DB);
@@ -2106,15 +2129,50 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
     return c.json({ error: "NOT_FOUND", message: "Flat not found" }, 404);
   }
 
+  const targetPeriod = body.targetPeriod?.trim() || null;
+  let resolvedPaymentMode: "bank" | "cash" = body.paymentMode ?? "bank";
+  if (body.kind === "reversal" && !body.paymentMode) {
+    // Infer payment mode from original verified payment in targetPeriod if unambiguous
+    const verifiedModes = targetPeriod
+      ? await db
+          .select({ method: payments.method })
+          .from(payments)
+          .leftJoin(bills, eq(payments.billId, bills.id))
+          .where(
+            and(
+              eq(payments.societyId, auth.societyId),
+              eq(payments.flatId, flat.id),
+              eq(payments.status, "verified"),
+              or(eq(bills.period, targetPeriod), like(payments.verifiedAt, `${targetPeriod}%`)),
+            ),
+          )
+      : [];
+    const mappedModes = new Set(
+      verifiedModes.map((p) => (p.method === "cash" ? "cash" : "bank")),
+    );
+    if (mappedModes.size === 1) {
+      resolvedPaymentMode = mappedModes.has("cash") ? "cash" : "bank";
+    } else {
+      return c.json(
+        {
+          error: "BAD_REQUEST",
+          message: "Select Bank or Cash mode for this reversal.",
+        },
+        400,
+      );
+    }
+  }
+
   const id = newId();
   await db.insert(billingAdjustments).values({
     id,
     societyId: auth.societyId,
     flatId: flat.id,
     kind: body.kind,
-    targetPeriod: body.targetPeriod?.trim() || null,
+    targetPeriod,
     openPeriod,
     amountPaise,
+    paymentMode: resolvedPaymentMode,
     reason,
     status: "proposed",
     proposedBy: auth.sub,
@@ -2199,11 +2257,54 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
   let newBalancePaise = 0;
 
   if (flat) {
+    if (
+      (adj.kind === "advance_refund" || adj.kind === "advance_transfer") &&
+      flat.advancePaise < adj.amountPaise
+    ) {
+      return c.json({ error: "CONFLICT", message: "Insufficient advance balance on flat" }, 409);
+    }
+    if (adj.kind === "debit_adjustment") {
+      const [checkBill] = await db
+        .select({ id: bills.id })
+        .from(bills)
+        .where(
+          and(
+            eq(bills.societyId, auth.societyId),
+            eq(bills.flatId, flat.id),
+            eq(bills.period, adj.openPeriod),
+          ),
+        )
+        .limit(1);
+      if (!checkBill) {
+        return c.json(
+          {
+            error: "CONFLICT",
+            message: `No open bill found for this flat in ${adj.openPeriod}. Generate bills first.`,
+          },
+          409,
+        );
+      }
+    }
+  }
+
+  const [claimedAdj] = await db
+    .update(billingAdjustments)
+    .set({ status: "approved", approvedBy: auth.sub, approvedAt: nowIso() })
+    .where(
+      and(
+        eq(billingAdjustments.societyId, auth.societyId),
+        eq(billingAdjustments.id, id),
+        eq(billingAdjustments.status, "proposed"),
+      ),
+    )
+    .returning({ id: billingAdjustments.id });
+  if (!claimedAdj) {
+    return c.json({ error: "CONFLICT", message: "Adjustment already processed" }, 409);
+  }
+
+  if (flat) {
     if (adj.kind === "advance_refund" || adj.kind === "advance_transfer") {
       oldBalancePaise = flat.advancePaise;
-      if (flat.advancePaise < adj.amountPaise) {
-        return c.json({ error: "CONFLICT", message: "Insufficient advance balance on flat" }, 409);
-      }
       newBalancePaise = flat.advancePaise - adj.amountPaise;
       await db.update(flats).set({ advancePaise: newBalancePaise }).where(eq(flats.id, flat.id));
     } else if (adj.kind === "credit_adjustment") {
@@ -2338,11 +2439,6 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
     }
   }
 
-  await db
-    .update(billingAdjustments)
-    .set({ status: "approved", approvedBy: auth.sub, approvedAt: nowIso() })
-    .where(eq(billingAdjustments.id, id));
-
   await writeAuditLog(db, {
     societyId: auth.societyId,
     userId: auth.sub,
@@ -2353,6 +2449,7 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
       actorRole: auth.role,
       flatNo: flat?.flatNo ?? null,
       kind: adj.kind,
+      paymentMode: adj.paymentMode,
       openPeriod: adj.openPeriod,
       targetPeriod: adj.targetPeriod,
       amountPaise: adj.amountPaise,
