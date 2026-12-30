@@ -5,6 +5,7 @@ import { apiRequest } from "../api/client";
 import Modal from "./Modal";
 import MonthPicker from "./MonthPicker";
 import { inputCls, labelCls, StatusBadge } from "./ui";
+import { useScrollLock } from "../lib/useScrollLock";
 import { useAuthStore } from "../store/authStore";
 import { toast } from "../store/toastStore";
 
@@ -103,6 +104,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
   const [flatSearch, setFlatSearch] = useState("");
   const [flatStatusFilter, setFlatStatusFilter] = useState<"all" | "arrears" | "advance">("all");
   const [showPrintReport, setShowPrintReport] = useState(false);
+  useScrollLock(showPrintReport);
 
   // Opening / Go-Live Balances modal state
   const [showOpeningModal, setShowOpeningModal] = useState(false);

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { X } from "lucide-react";
+import { useScrollLock } from "../lib/useScrollLock";
 
 export default function Modal({
   open,
@@ -16,6 +17,8 @@ export default function Modal({
   children: React.ReactNode;
   maxWidth?: string;
 }) {
+  useScrollLock(open);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {

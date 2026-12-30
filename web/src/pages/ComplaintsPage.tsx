@@ -21,6 +21,7 @@ import Modal from "../components/Modal";
 import { Pagination, type PaginationMeta } from "../components/Pagination";
 import ProtectedImage from "../components/ProtectedImage";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatCard, StatusBadge } from "../components/ui";
+import { useScrollLock } from "../lib/useScrollLock";
 import { COMMITTEE_ROLES, useAuthStore } from "../store/authStore";
 import { useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
@@ -91,6 +92,7 @@ export default function ComplaintsPage() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const prevCountRef = useRef(0);
+  useScrollLock(Boolean(selectedId));
 
   async function loadComplaints(targetPage = page) {
     const params = new URLSearchParams({

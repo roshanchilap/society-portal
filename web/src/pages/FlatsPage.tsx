@@ -580,7 +580,7 @@ export default function FlatsPage() {
                   </div>
                 </div>
                 <div className="max-h-60 overflow-auto rounded-xl border border-slate-200 dark:border-slate-700">
-                  <table className="w-full text-left text-xs">
+                  <table className="w-full min-w-[460px] text-left text-xs">
                     <thead className="bg-slate-50 text-slate-600 dark:bg-slate-800/70 dark:text-slate-300">
                       <tr>
                         <th className="px-3 py-2">Flat</th>

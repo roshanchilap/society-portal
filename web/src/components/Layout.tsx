@@ -22,6 +22,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { apiRequest } from "../api/client";
 import { getPushStatus, subscribeToPush } from "../lib/pushNotifications";
+import { useScrollLock } from "../lib/useScrollLock";
 import { COMMITTEE_ROLES, useAuthStore } from "../store/authStore";
 import { useLangStore, useT } from "../store/langStore";
 import { useThemeStore } from "../store/themeStore";
@@ -83,7 +84,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     }
     document.addEventListener("mousedown", handleOutside);
     document.addEventListener("touchstart", handleOutside);
-    return () => {
+    useScrollLock(drawerOpen);
+
+  return () => {
       document.removeEventListener("mousedown", handleOutside);
       document.removeEventListener("touchstart", handleOutside);
     };
@@ -137,7 +140,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       }
     };
     document.addEventListener("visibilitychange", onVis);
-    return () => {
+    useScrollLock(drawerOpen);
+
+  return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
     };
@@ -231,7 +236,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
   const SidebarContent = (
     <div className="flex h-full flex-col border-r border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
-      <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-5 dark:border-slate-800/80">
+      <div className="flex items-center justify-between border-b border-slate-200/80 px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-5 dark:border-slate-800/80">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">
             <ShieldCheck className="h-5 w-5" />
@@ -261,7 +266,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <nav className="space-y-1">
           {navItems.map(({ to, label, icon: Icon }) => {
             const active = pathname === to;
-            return (
+            useScrollLock(drawerOpen);
+
+  return (
               <Link
                 key={to}
                 to={to}
@@ -327,6 +334,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     </div>
   );
 
+  useScrollLock(drawerOpen);
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <aside className="no-print hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block lg:w-64">
@@ -347,7 +356,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
       <div className="flex min-h-screen flex-col lg:pl-64">
         {/* Top Bar */}
-        <header className="no-print sticky top-0 z-20 flex items-center justify-between border-b border-slate-200/80 bg-white/85 px-4 py-2.5 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/85 lg:justify-end lg:px-8">
+        <header className="no-print sticky top-0 z-20 flex items-center justify-between border-b border-slate-200/80 bg-white/85 px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/85 lg:justify-end lg:px-8">
           <div className="flex min-w-0 items-center gap-2 lg:hidden">
             <button
               onClick={() => setDrawerOpen(true)}
@@ -475,7 +484,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <div className="flex items-center justify-around">
           {mobileTabs.map(({ to, shortLabel, icon: Icon }) => {
             const active = pathname === to;
-            return (
+            useScrollLock(drawerOpen);
+
+  return (
               <Link
                 key={to}
                 to={to}

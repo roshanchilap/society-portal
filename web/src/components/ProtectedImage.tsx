@@ -1,5 +1,6 @@
 import { X, ZoomIn } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useScrollLock } from "../lib/useScrollLock";
 
 export default function ProtectedImage({
   fileKey,
@@ -14,6 +15,7 @@ export default function ProtectedImage({
 }) {
   const [src, setSrc] = useState<string | null>(null);
   const [zoomOpen, setZoomOpen] = useState(false);
+  useScrollLock(zoomOpen);
 
   useEffect(() => {
     let active = true;

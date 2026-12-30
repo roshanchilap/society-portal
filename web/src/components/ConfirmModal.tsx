@@ -1,4 +1,5 @@
 import { AlertTriangle, X } from "lucide-react";
+import { useScrollLock } from "../lib/useScrollLock";
 
 export default function ConfirmModal({
   open,
@@ -15,6 +16,8 @@ export default function ConfirmModal({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  useScrollLock(open);
+
   if (!open) return null;
 
   return (

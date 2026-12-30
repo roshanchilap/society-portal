@@ -10,6 +10,7 @@ import SupportChatModal from "../components/SupportChatModal";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatusBadge } from "../components/ui";
 import { formatAuditLog } from "../lib/auditFormat";
 import { digitsOnly10, INVALID_MOBILE_MSG, normalizeIndianMobile } from "../lib/phone";
+import { useScrollLock } from "../lib/useScrollLock";
 import { COMMITTEE_ROLES, useAuthStore, type Role } from "../store/authStore";
 import { useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
@@ -103,6 +104,7 @@ export default function CommitteePage() {
   const [auditPagination, setAuditPagination] = useState<PaginationMeta | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditPrintLogs, setAuditPrintLogs] = useState<typeof auditLogs | null>(null);
+  useScrollLock(Boolean(auditPrintLogs));
 
   async function loadAuditPage(targetPage: number) {
     setAuditLoading(true);

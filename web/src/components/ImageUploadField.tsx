@@ -1,6 +1,7 @@
 import { ImagePlus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { uploadCompressedImage } from "../lib/compressImage";
+import { useScrollLock } from "../lib/useScrollLock";
 
 export default function ImageUploadField({
   folder,
@@ -17,6 +18,7 @@ export default function ImageUploadField({
   const [status, setStatus] = useState("");
   const [uploading, setUploading] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
+  useScrollLock(zoomOpen);
 
   useEffect(() => {
     if (!value && previewUrl) {

@@ -1,5 +1,6 @@
 import { Printer, X } from "lucide-react";
 import { createPortal } from "react-dom";
+import { useScrollLock } from "../lib/useScrollLock";
 
 export interface PaidReportRow {
   flatNo: string;
@@ -25,6 +26,7 @@ export default function PaidReportModal({
   rows: PaidReportRow[];
   onClose: () => void;
 }) {
+  useScrollLock(true);
   const totalBilledPaise = rows.reduce((s, r) => s + r.totalPaise + r.arrearsPaise + r.interestPaise, 0);
   const totalCollectedPaise = rows.reduce((s, r) => s + r.paidPaise, 0);
   const totalPendingPaise = rows.reduce(

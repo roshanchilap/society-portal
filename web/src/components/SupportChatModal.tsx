@@ -1,6 +1,7 @@
 import { Send, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { apiRequest } from "../api/client";
+import { useScrollLock } from "../lib/useScrollLock";
 import { useAuthStore } from "../store/authStore";
 import { toast } from "../store/toastStore";
 import { StatusBadge } from "./ui";
@@ -43,6 +44,7 @@ export default function SupportChatModal({
   const [sending, setSending] = useState(false);
 
   const endRef = useRef<HTMLDivElement>(null);
+  useScrollLock(Boolean(ticketId));
   const prevLen = useRef(0);
 
   const basePath = mode === "superadmin" ? "/superadmin/support" : "/directory/support";

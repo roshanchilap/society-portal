@@ -54,16 +54,16 @@ export function StatCard({
   return (
     <div className="h-full rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 transition hover:shadow-sm dark:bg-slate-900 dark:ring-slate-800">
       <div className="flex items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0 flex-1">
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             {label}
           </p>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <p className="mt-2 break-words text-xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-2xl">
             {value}
           </p>
-          {hint && <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{hint}</p>}
+          {hint && <p className="mt-1 break-words text-xs text-slate-500 dark:text-slate-400">{hint}</p>}
         </div>
-        <div className={`rounded-xl p-2.5 ring-1 ${tones[tone]}`}>
+        <div className={`shrink-0 rounded-xl p-2.5 ring-1 ${tones[tone]}`}>
           <Icon className="h-5 w-5" />
         </div>
       </div>

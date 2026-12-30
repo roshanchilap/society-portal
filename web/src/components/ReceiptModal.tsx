@@ -1,6 +1,7 @@
 import { Printer, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { amountToWords } from "../lib/numberToWords";
+import { useScrollLock } from "../lib/useScrollLock";
 
 export interface ReceiptData {
   receiptNo: string;
@@ -50,6 +51,7 @@ export default function ReceiptModal({
   receipt: ReceiptData;
   onClose: () => void;
 }) {
+  useScrollLock(true);
   const rupees = Math.floor(receipt.amountPaise / 100);
   const paise = String(receipt.amountPaise % 100).padStart(2, "0");
   const amountWords = amountToWords(rupees);
