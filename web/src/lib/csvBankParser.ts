@@ -312,12 +312,22 @@ export async function transformMappedRows(
       const rawAmt = row[amtIdx] || "";
       const signedPaise = parseIndianAmountPaise(rawAmt);
       const flag = drCrIdx >= 0 ? (row[drCrIdx] || "").trim().toLowerCase() : "";
-      const isDebitFlag = /^(?:d\b|dr\b|debit\b|withdraw)/.test(flag);
-      const isCreditFlag = /^(?:c\b|cr\b|credit\b|deposit)/.test(flag);
-      if (signedPaise < 0 || isDebitFlag || /(?:^|[^a-z])dr$/i.test(rawAmt.trim())) {
+      // "Cash Deposit" / "Cheque Deposit" are credits; bare "Cash", "Cash Withdrawal",
+      // "Cheque"/"Chq" in a type column are money leaving the account (debits).
+      const isDepositFlag = /deposit/.test(flag);
+      const isDebitFlag =
+        !isDepositFlag && /^(?:d\b|dr\b|debit\b|withdraw|cash\b|cheque\b|chq\b)/.test(flag);
+      const isCreditFlag = /^(?:c\b|cr\b|credit\b|deposit)/.test(flag) || isDepositFlag;
+      if (signedPaise < 0 || /(?:^|[^a-z])dr$/i.test(rawAmt.trim())) {
         direction = "debit";
         amountPaise = Math.abs(signedPaise);
-      } else if (isCreditFlag || /(?:^|[^a-z])cr$/i.test(rawAmt.trim()) || signedPaise > 0) {
+      } else if (isCreditFlag || /(?:^|[^a-z])cr$/i.test(rawAmt.trim())) {
+        direction = "credit";
+        amountPaise = Math.abs(signedPaise);
+      } else if (isDebitFlag) {
+        direction = "debit";
+        amountPaise = Math.abs(signedPaise);
+      } else if (signedPaise > 0) {
         direction = "credit";
         amountPaise = Math.abs(signedPaise);
       }

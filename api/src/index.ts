@@ -78,14 +78,27 @@ function getPrevPeriod(p: string): string {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
+function getNextPeriod(p: string): string {
+  const [py, pm] = p.split("-").map(Number);
+  const d = new Date(Date.UTC(py, pm, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+/** Inclusive period list from `start` to `end`, capped at `cap` entries (oldest first). */
+export function periodRange(start: string, end: string, cap = 12): string[] {
+  const out: string[] = [];
+  let p = start;
+  while (p <= end && out.length < cap) {
+    out.push(p);
+    p = getNextPeriod(p);
+  }
+  return out;
+}
+
 export async function runScheduledBilling(env: Env, overrideToday?: string): Promise<void> {
   // Cloudflare Cron runs in UTC; shift +05:30 for IST
   const istToday = overrideToday || getIstToday();
   const currentPeriod = istToday.slice(0, 7);
-  // Check up to 2 missed prior months plus current month in chronological order
-  const prev1 = getPrevPeriod(currentPeriod);
-  const prev2 = getPrevPeriod(prev1);
-  const candidatePeriods = [prev2, prev1, currentPeriod];
 
   const db = drizzle(env.DB);
   const activeSocieties = await db
@@ -116,6 +129,23 @@ export async function runScheduledBilling(env: Env, overrideToday?: string): Pro
 
       // Daily post-due-date penalty check (idempotent per flat+month; only when auto-billing is enabled)
       await applyOverduePenaltiesForSociety(db, soc.id, istToday, admin.userId, "system");
+
+      // Catch-up window: from the month after the latest approved closing up to the
+      // current month (max 12). A gap larger than that, or a chain blocked because an
+      // earlier month is still open, raises a one-time billing.cron_gap audit alert so
+      // the committee knows to close months sequentially (or use chairman override).
+      const approvedClosings = await db
+        .select({ period: monthClosings.period })
+        .from(monthClosings)
+        .where(and(eq(monthClosings.societyId, soc.id), eq(monthClosings.status, "approved")));
+      const latestClosed = approvedClosings.reduce<string | null>(
+        (max, r) => (max === null || r.period > max ? r.period : max),
+        null,
+      );
+      const windowStart = latestClosed ? getNextPeriod(latestClosed) : currentPeriod;
+      const candidatePeriods = periodRange(windowStart, currentPeriod, 12);
+      const gapTooLarge = candidatePeriods.length > 0 && candidatePeriods[candidatePeriods.length - 1] < currentPeriod;
+      let blockedPeriod: string | null = null;
 
       // Only catch up past months when the society already has activity prior to that month
       for (const period of candidatePeriods) {
@@ -169,6 +199,7 @@ export async function runScheduledBilling(env: Env, overrideToday?: string): Pro
             )
             .limit(1);
           if (!prevClosed) {
+            if (blockedPeriod === null) blockedPeriod = period;
             if (period === currentPeriod) {
               console.warn(`Cron skipped ${soc.id} (${period}): previous month ${prevPeriod} not closed`);
               const existingSkip = await db
@@ -216,6 +247,42 @@ export async function runScheduledBilling(env: Env, overrideToday?: string): Pro
             url: "/billing",
             tag: `bill-${period}`,
           });
+        }
+      }
+
+      // Gap alert: chain blocked before the current month, or gap exceeds the
+      // 12-month catch-up window. One audit entry per current period (no daily spam).
+      if ((blockedPeriod !== null && blockedPeriod < currentPeriod) || gapTooLarge) {
+        const existingGap = await db
+          .select({ id: auditLog.id })
+          .from(auditLog)
+          .where(
+            and(
+              eq(auditLog.societyId, soc.id),
+              eq(auditLog.action, "billing.cron_gap"),
+              eq(auditLog.entityId, currentPeriod),
+            ),
+          )
+          .limit(1);
+        if (existingGap.length === 0) {
+          await writeAuditLog(db, {
+            societyId: soc.id,
+            userId: admin.userId,
+            action: "billing.cron_gap",
+            entity: "society",
+            entityId: currentPeriod,
+            diff: {
+              currentPeriod,
+              latestClosedPeriod: latestClosed,
+              blockedPeriod,
+              gapTooLarge,
+              manualPath:
+                "Close months sequentially from the blocked period in Billing > Month Close, or generate with chairman override and reason.",
+            },
+          }).catch(() => {});
+          console.warn(
+            `Cron gap ${soc.id}: latestClosed=${latestClosed} blocked=${blockedPeriod} current=${currentPeriod}`,
+          );
         }
       }
     } catch (err) {

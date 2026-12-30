@@ -622,6 +622,9 @@ export const bankTransactions = sqliteTable(
     matchedExpenseId: text("matched_expense_id").references(() => expenses.id, {
       onDelete: "set null",
     }),
+    // Expense state before debit match, restored exactly on unmatch (0026)
+    matchedExpensePrevStatus: text("matched_expense_prev_status"),
+    matchedExpensePrevPaidAt: text("matched_expense_prev_paid_at"),
     ignoreReason: text("ignore_reason"),
     matchedBy: text("matched_by").references(() => users.id),
     matchedAt: text("matched_at"),
@@ -702,6 +705,8 @@ export const billingAdjustments = sqliteTable(
     }),
     amountPaise: integer("amount_paise").notNull(),
     advanceDeltaPaise: integer("advance_delta_paise").notNull().default(0),
+    // Period whose bill generation consumed this pending debit; NULL = still pending (0026)
+    pendingDebitAppliedPeriod: text("pending_debit_applied_period"),
     paymentMode: text("payment_mode").notNull().default("bank"), // bank | cash
     reason: text("reason").notNull(),
     status: text("status").notNull().default("proposed"), // proposed | approved | rejected

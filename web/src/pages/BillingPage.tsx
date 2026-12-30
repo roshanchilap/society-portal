@@ -43,6 +43,7 @@ interface Bill {
   interestPaise: number;
   paidPaise: number;
   advanceAppliedPaise?: number;
+  penaltyAppliedAt?: string | null;
   dueDate: string;
   status: string;
 }
@@ -283,6 +284,13 @@ export default function BillingPage() {
       setWaiveReason("");
       return;
     }
+    if (bill.penaltyAppliedAt) {
+      // Previously waived (fully or partially): re-add/top-up needs explicit
+      // reAddAfterWaive + a real reason, collected via the same modal.
+      setWaiveTarget({ bill, deltaRupees });
+      setWaiveReason("");
+      return;
+    }
     if (penalizingId) return;
     setPenalizingId(bill.id);
     try {
@@ -338,9 +346,14 @@ export default function BillingPage() {
         body: JSON.stringify({
           penaltyDeltaPaise: Math.round(waiveTarget.deltaRupees * 100),
           reason,
+          ...(waiveTarget.deltaRupees > 0 ? { reAddAfterWaive: true } : {}),
         }),
       });
-      toast.success(t("billing.toastPenaltyWaived", { flat: waiveTarget.bill.flatNo }));
+      toast.success(
+        waiveTarget.deltaRupees > 0
+          ? t("billing.toastPenaltyAdded", { flat: waiveTarget.bill.flatNo })
+          : t("billing.toastPenaltyWaived", { flat: waiveTarget.bill.flatNo }),
+      );
       setWaiveTarget(null);
       setWaiveReason("");
       await loadAll();
@@ -1608,10 +1621,10 @@ export default function BillingPage() {
       <Modal
         open={Boolean(waiveTarget)}
         onClose={() => setWaiveTarget(null)}
-        title={t("billing.waiveTitle")}
+        title={waiveTarget && waiveTarget.deltaRupees > 0 ? t("billing.reAddTitle") : t("billing.waiveTitle")}
         subtitle={
           waiveTarget
-            ? t("billing.waiveSub", {
+            ? t(waiveTarget.deltaRupees > 0 ? "billing.reAddSub" : "billing.waiveSub", {
                 flat: waiveTarget.bill.flatNo,
                 period: waiveTarget.bill.period,
                 amount: Math.abs(waiveTarget.deltaRupees),

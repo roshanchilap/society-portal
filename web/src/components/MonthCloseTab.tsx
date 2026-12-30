@@ -385,6 +385,10 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       toast.error("Flat, positive amount, and reason are required");
       return;
     }
+    if (adjKind === "reversal" && !adjOriginalPaymentId) {
+      toast.error("Select the original verified payment for this reversal");
+      return;
+    }
     setActionBusy(true);
     try {
       await apiRequest("/billing/adjustments", {
@@ -819,7 +823,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
               <label className={labelCls}>Flat</label>
               <select
                 value={adjFlatId}
-                onChange={(e) => setAdjFlatId(e.target.value)}
+                onChange={(e) => { setAdjFlatId(e.target.value); setAdjOriginalPaymentId(""); }}
                 className={inputCls}
               >
                 {flats.map((f) => (
@@ -888,8 +892,9 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
             )}
             {adjKind === "reversal" && (
               <div>
-                <label className={labelCls}>Original Payment (for reversal cap)</label>
+                <label className={labelCls}>Original Payment (required, for reversal cap)</label>
                 <select
+                  required
                   value={adjOriginalPaymentId}
                   onChange={(e) => {
                     const pid = e.target.value;

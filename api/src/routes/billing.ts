@@ -153,13 +153,26 @@ billingRoutes.post("/bills/:id/adjust", requireRole("chairman", "treasurer"), as
   if (bill.status === "paid" || bill.status === "rolled_over") {
     return c.json({ error: "CONFLICT", message: "Cannot adjust a settled or rolled-over bill" }, 409);
   }
-  if (delta > 0 && (bill.interestPaise > 0 || (bill.penaltyAppliedAt && !body.reAddAfterWaive))) {
+  if (delta < 0 && -delta > bill.interestPaise) {
+    return c.json(
+      {
+        error: "BAD_REQUEST",
+        message: `Waive amount exceeds current penalty of ${bill.interestPaise} paise`,
+      },
+      400,
+    );
+  }
+  if (
+    delta > 0 &&
+    !body.reAddAfterWaive &&
+    (bill.interestPaise > 0 || bill.penaltyAppliedAt)
+  ) {
     return c.json(
       {
         error: "CONFLICT",
         message:
           bill.interestPaise > 0
-            ? "Penalty already applied for this flat and month. Waive existing penalty first if needed."
+            ? "Penalty already applied for this flat and month. Waive existing penalty first, or pass reAddAfterWaive: true with a reason to top up."
             : "Penalty was previously waived for this bill. Pass reAddAfterWaive: true with a reason to re-add manually.",
       },
       409,
@@ -181,7 +194,9 @@ billingRoutes.post("/bills/:id/adjust", requireRole("chairman", "treasurer"), as
         and(
           eq(bills.id, bill.id),
           ...(body.reAddAfterWaive ? [] : [isNull(bills.penaltyAppliedAt)]),
-          eq(bills.interestPaise, 0),
+          // Pin the exact interest read above: concurrent add/waive/payment-settle
+          // changes it and this claim loses instead of stacking.
+          eq(bills.interestPaise, bill.interestPaise),
           sql`${bills.status} NOT IN ('paid', 'rolled_over')`,
         ),
       )
@@ -620,6 +635,7 @@ billingRoutes.get("/bills", async (c) => {
       interestPaise: bills.interestPaise,
       paidPaise: bills.paidPaise,
       advanceAppliedPaise: bills.advanceAppliedPaise,
+      penaltyAppliedAt: bills.penaltyAppliedAt,
       dueDate: bills.dueDate,
       status: bills.status,
       createdAt: bills.createdAt,
@@ -1028,6 +1044,81 @@ billingRoutes.post("/payments/:id/verify", requireRole("chairman", "treasurer"),
       .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
       .from(societies)
       .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
+    // Legacy/inconsistent state: a bank txn already matched to this submitted payment.
+    // Reject must unwind it atomically, never leave a matched txn pointing at a
+    // rejected payment (rowsMatched and payer learning included).
+    const matchedTxns = await db
+      .select()
+      .from(bankTransactions)
+      .where(
+        and(
+          eq(bankTransactions.societyId, auth.societyId),
+          eq(bankTransactions.matchedPaymentId, payment.id),
+          eq(bankTransactions.matchStatus, "matched"),
+        ),
+      );
+    const unwindOps: BatchItem<"sqlite">[] = [];
+    const matchedByImport = new Map<string, number>();
+    for (const txn of matchedTxns) {
+      matchedByImport.set(txn.importId, (matchedByImport.get(txn.importId) ?? 0) + 1);
+      unwindOps.push(
+        db
+          .update(bankTransactions)
+          .set({
+            matchStatus: "unmatched",
+            matchConfidence: "none",
+            suggestedFlatId: null,
+            suggestedPaymentId: null,
+            matchedFlatId: null,
+            matchedPaymentId: null,
+            matchedBy: null,
+            matchedAt: null,
+            ignoreReason: sql`CASE WHEN ${bankTransactions.ignoreReason} = 'utr_amount_mismatch' THEN NULL ELSE ${bankTransactions.ignoreReason} END`,
+          })
+          .where(
+            and(
+              eq(bankTransactions.societyId, auth.societyId),
+              eq(bankTransactions.id, txn.id),
+              eq(bankTransactions.matchStatus, "matched"),
+            ),
+          ),
+      );
+      if (txn.payerKey) {
+        const normPayer = txn.payerKey.trim().toLowerCase().slice(0, 120);
+        const payerFlatId = txn.matchedFlatId ?? payment.flatId;
+        unwindOps.push(
+          db
+            .delete(payerMappings)
+            .where(
+              and(
+                eq(payerMappings.societyId, auth.societyId),
+                eq(payerMappings.payerKey, normPayer),
+                eq(payerMappings.flatId, payerFlatId),
+                sql`${payerMappings.confirmedCount} <= 1`,
+              ),
+            ),
+          db
+            .update(payerMappings)
+            .set({ confirmedCount: sql`${payerMappings.confirmedCount} - 1` })
+            .where(
+              and(
+                eq(payerMappings.societyId, auth.societyId),
+                eq(payerMappings.payerKey, normPayer),
+                eq(payerMappings.flatId, payerFlatId),
+                sql`${payerMappings.confirmedCount} > 1`,
+              ),
+            ),
+        );
+      }
+    }
+    for (const [importId, count] of matchedByImport) {
+      unwindOps.push(
+        db
+          .update(bankImports)
+          .set({ rowsMatched: sql`max(0, ${bankImports.rowsMatched} - ${count})` })
+          .where(and(eq(bankImports.societyId, auth.societyId), eq(bankImports.id, importId))),
+      );
+    }
     try {
       await db.batch([
         db
@@ -1062,6 +1153,7 @@ billingRoutes.post("/payments/:id/verify", requireRole("chairman", "treasurer"),
               sql`${bankTransactions.matchStatus} != 'matched'`,
             ),
           ),
+        ...unwindOps,
         db.insert(auditLog).values({
           id: newId(),
           societyId: auth.societyId,
@@ -1069,10 +1161,14 @@ billingRoutes.post("/payments/:id/verify", requireRole("chairman", "treasurer"),
           action: "payment.reject",
           entity: "payment",
           entityId: payment.id,
-          diffJson: JSON.stringify({ amountPaise: payment.amountPaise, note: body.note }),
+          diffJson: JSON.stringify({
+            amountPaise: payment.amountPaise,
+            note: body.note,
+            unwoundBankTxnIds: matchedTxns.map((t) => t.id),
+          }),
           createdAt: now,
         }),
-      ]);
+      ] as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
     } catch (err) {
       if ((err as Error).message.includes("malformed JSON")) {
         return c.json({ error: "CONFLICT", message: "Payment already processed" }, 409);
@@ -1299,16 +1395,16 @@ billingRoutes.post("/payments/:id/reverse", requireRole("chairman", "treasurer")
     }
   }
 
-  const [matchedBankTxn] = await db
+  const matchedBankTxns = await db
     .select()
     .from(bankTransactions)
     .where(
       and(
         eq(bankTransactions.societyId, auth.societyId),
         eq(bankTransactions.matchedPaymentId, payment.id),
+        eq(bankTransactions.matchStatus, "matched"),
       ),
-    )
-    .limit(1);
+    );
 
   const guard = db
     .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
@@ -1382,7 +1478,7 @@ billingRoutes.post("/payments/:id/reverse", requireRole("chairman", "treasurer")
     );
   }
 
-  if (matchedBankTxn) {
+  for (const matchedBankTxn of matchedBankTxns) {
     ops.push(
       db
         .update(bankTransactions)
@@ -1396,7 +1492,13 @@ billingRoutes.post("/payments/:id/reverse", requireRole("chairman", "treasurer")
           matchedBy: null,
           matchedAt: null,
         })
-        .where(and(eq(bankTransactions.societyId, auth.societyId), eq(bankTransactions.id, matchedBankTxn.id))),
+        .where(
+          and(
+            eq(bankTransactions.societyId, auth.societyId),
+            eq(bankTransactions.id, matchedBankTxn.id),
+            eq(bankTransactions.matchStatus, "matched"),
+          ),
+        ),
       db
         .update(bankImports)
         .set({ rowsMatched: sql`max(0, ${bankImports.rowsMatched} - 1)` })
@@ -1444,7 +1546,7 @@ billingRoutes.post("/payments/:id/reverse", requireRole("chairman", "treasurer")
         receiptNo: payment.receiptNo,
         amountPaise: payment.amountPaise,
         reason,
-        ...(matchedBankTxn ? { unwoundBankTxnId: matchedBankTxn.id } : {}),
+        ...(matchedBankTxns.length ? { unwoundBankTxnIds: matchedBankTxns.map((t) => t.id) } : {}),
       }),
       createdAt: nowIso(),
     }),
@@ -1459,7 +1561,12 @@ billingRoutes.post("/payments/:id/reverse", requireRole("chairman", "treasurer")
     throw err;
   }
 
-  return c.json({ ok: true, status: "reversed", unwoundBankTxnId: matchedBankTxn?.id ?? null });
+  return c.json({
+    ok: true,
+    status: "reversed",
+    unwoundBankTxnId: matchedBankTxns[0]?.id ?? null,
+    unwoundBankTxnIds: matchedBankTxns.map((t) => t.id),
+  });
 });
 
 billingRoutes.get("/payments/:id/receipt", async (c) => {
@@ -1736,6 +1843,7 @@ async function buildMonthSnapshot(
       amountPaise: billingAdjustments.amountPaise,
       advanceDeltaPaise: billingAdjustments.advanceDeltaPaise,
       paymentMode: billingAdjustments.paymentMode,
+      pendingDebitAppliedPeriod: billingAdjustments.pendingDebitAppliedPeriod,
     })
     .from(billingAdjustments)
     .where(
@@ -1862,13 +1970,21 @@ async function buildMonthSnapshot(
     const penaltyPaise = b ? b.interestPaise : 0;
     const collectedPaise = collectedByFlat.get(f.id) ?? 0;
 
-    // Pending reversal / debit recorded in openPeriod when no active bill exists yet
-    const pendingDebitInPeriod =
-      !b || b.status === "rolled_over"
-        ? periodAdjRows
-            .filter((a) => (a.kind === "reversal" || a.kind === "debit_adjustment") && a.flatId === f.id)
-            .reduce((s, a) => s + a.amountPaise, 0)
-        : 0;
+    // Pending reversal/debit: count only adjustments that actually entered the
+    // pending-debit column (marker set at approve) and were not consumed by this
+    // period's bill generation (marker stamped with the generation period).
+    // Direct-to-bill adjustments have no marker and are already in bill arrears —
+    // counting them here double-counted after rollover; ignoring the marker beside
+    // an active bill made pending debit disappear.
+    const pendingDebitInPeriod = periodAdjRows
+      .filter(
+        (a) =>
+          (a.kind === "reversal" || a.kind === "debit_adjustment") &&
+          a.flatId === f.id &&
+          a.pendingDebitAppliedPeriod !== null &&
+          a.pendingDebitAppliedPeriod !== period,
+      )
+      .reduce((s, a) => s + a.amountPaise, 0);
 
     let closingArrearsPaise = 0;
     if (b) {
@@ -2379,45 +2495,43 @@ billingRoutes.post("/month-close/:id/approve", requireRole("chairman", "treasure
     closingAdvancePaise: number;
   }>;
 
-  let periodFingerprintGuard: BatchItem<"sqlite"> | null = null;
-  if (!totals.isOpeningBaseline) {
-    const [[fpBills], [fpPays], [fpExps], [fpAdjs]] = await Promise.all([
-      db
-        .select({
-          c: sql<number>`COUNT(*)`,
-          s: sql<number>`COALESCE(SUM(${bills.totalPaise} + ${bills.arrearsPaise} + ${bills.interestPaise} + ${bills.paidPaise} + ${bills.advanceAppliedPaise}), 0)`,
-        })
-        .from(bills)
-        .where(and(eq(bills.societyId, auth.societyId), eq(bills.period, closing.period))),
-      db
-        .select({
-          c: sql<number>`COUNT(*)`,
-          s: sql<number>`COALESCE(SUM(${payments.amountPaise}), 0)`,
-        })
-        .from(payments)
-        .where(and(eq(payments.societyId, auth.societyId), eq(payments.status, "verified"))),
-      db
-        .select({
-          c: sql<number>`COUNT(*)`,
-          s: sql<number>`COALESCE(SUM(${expenses.amountPaise}), 0)`,
-        })
-        .from(expenses)
-        .where(and(eq(expenses.societyId, auth.societyId), eq(expenses.status, "paid"))),
-      db
-        .select({
-          c: sql<number>`COUNT(*)`,
-          s: sql<number>`COALESCE(SUM(${billingAdjustments.amountPaise} + ${billingAdjustments.advanceDeltaPaise}), 0)`,
-        })
-        .from(billingAdjustments)
-        .where(
-          and(
-            eq(billingAdjustments.societyId, auth.societyId),
-            eq(billingAdjustments.openPeriod, closing.period),
-            eq(billingAdjustments.status, "approved"),
-          ),
-        ),
-    ]);
+  // Strong period fingerprint: weighted, period-scoped sums over every table that
+  // feeds the snapshot. Computed once here and re-checked inside the approve batch,
+  // so a payment/expense/adjustment landing between rebuild and claim aborts the
+  // approve instead of locking stale totals. Compensating changes would have to
+  // preserve every weighted sum simultaneously. Opening baselines get the same
+  // guard (their flat/bill reads below must not go stale mid-approve).
+  const fpSql = sql`(
+    (SELECT COUNT(*) || ':' || COALESCE(SUM(total_paise*31 + arrears_paise*17 + interest_paise*13 + paid_paise*7 + advance_applied_paise*3 + CASE status WHEN 'paid' THEN 101 WHEN 'part_paid' THEN 103 WHEN 'rolled_over' THEN 107 ELSE 109 END), 0)
+       FROM bills WHERE society_id = ${auth.societyId} AND period = ${closing.period})
+    || '|' ||
+    (SELECT COUNT(*) || ':' || COALESCE(SUM(amount_paise*3 + length(COALESCE(utr, ''))), 0)
+       FROM payments WHERE society_id = ${auth.societyId} AND status = 'verified'
+         AND (substr(COALESCE(bank_txn_date, verified_at, created_at), 1, 7) = ${closing.period}
+              OR EXISTS (SELECT 1 FROM bills b WHERE b.id = payments.bill_id AND b.period = ${closing.period})))
+    || '|' ||
+    (SELECT COUNT(*) || ':' || COALESCE(SUM(amount_paise*5), 0)
+       FROM expenses WHERE society_id = ${auth.societyId} AND status = 'paid'
+         AND substr(COALESCE(paid_at, expense_date), 1, 7) = ${closing.period})
+    || '|' ||
+    (SELECT COUNT(*) || ':' || COALESCE(SUM(amount_paise*7 + advance_delta_paise*3 + length(COALESCE(pending_debit_applied_period, ''))), 0)
+       FROM billing_adjustments WHERE society_id = ${auth.societyId}
+         AND open_period = ${closing.period} AND status = 'approved')
+    || '|' ||
+    (SELECT COUNT(*) || ':' || COALESCE(SUM(advance_paise*11 + pending_debit_paise*5), 0)
+       FROM flats WHERE society_id = ${auth.societyId} AND deleted_at IS NULL)
+    || '|' ||
+    (SELECT COUNT(*) || ':' || COALESCE(SUM(pa.amount_paise), 0)
+       FROM payment_allocations pa JOIN bills b ON b.id = pa.bill_id
+       WHERE pa.society_id = ${auth.societyId} AND b.period = ${closing.period})
+  )`;
+  const [fpRow] = await db
+    .select({ fp: sql<string>`${fpSql}` })
+    .from(societies)
+    .where(eq(societies.id, auth.societyId))
+    .limit(1);
 
+  if (!totals.isOpeningBaseline) {
     const fresh = await buildMonthSnapshot(db, auth.societyId, closing.period);
     const { snapshotHash: storedHash, ...proposedCleanTotals } = totals;
     const proposedHash =
@@ -2438,23 +2552,14 @@ billingRoutes.post("/month-close/:id/approve", requireRole("chairman", "treasure
         409,
       );
     }
-
-    periodFingerprintGuard = db
-      .select({
-        ok: sql<number>`CASE WHEN
-          (SELECT COUNT(*) FROM bills WHERE society_id = ${auth.societyId} AND period = ${closing.period}) != ${Number(fpBills?.c ?? 0)}
-          OR (SELECT COALESCE(SUM(total_paise + arrears_paise + interest_paise + paid_paise + advance_applied_paise), 0) FROM bills WHERE society_id = ${auth.societyId} AND period = ${closing.period}) != ${Number(fpBills?.s ?? 0)}
-          OR (SELECT COUNT(*) FROM payments WHERE society_id = ${auth.societyId} AND status = 'verified') != ${Number(fpPays?.c ?? 0)}
-          OR (SELECT COALESCE(SUM(amount_paise), 0) FROM payments WHERE society_id = ${auth.societyId} AND status = 'verified') != ${Number(fpPays?.s ?? 0)}
-          OR (SELECT COUNT(*) FROM expenses WHERE society_id = ${auth.societyId} AND status = 'paid') != ${Number(fpExps?.c ?? 0)}
-          OR (SELECT COALESCE(SUM(amount_paise), 0) FROM expenses WHERE society_id = ${auth.societyId} AND status = 'paid') != ${Number(fpExps?.s ?? 0)}
-          OR (SELECT COUNT(*) FROM billing_adjustments WHERE society_id = ${auth.societyId} AND open_period = ${closing.period} AND status = 'approved') != ${Number(fpAdjs?.c ?? 0)}
-          OR (SELECT COALESCE(SUM(amount_paise + advance_delta_paise), 0) FROM billing_adjustments WHERE society_id = ${auth.societyId} AND open_period = ${closing.period} AND status = 'approved') != ${Number(fpAdjs?.s ?? 0)}
-          THEN json(char(33)) ELSE 1 END`,
-      })
-      .from(societies)
-      .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
   }
+
+  const periodFingerprintGuard = db
+    .select({
+      ok: sql<number>`CASE WHEN ${fpSql} != ${String(fpRow?.fp ?? "")} THEN json(char(33)) ELSE 1 END`,
+    })
+    .from(societies)
+    .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
 
   const openingAppliedByFlat = totals.isOpeningBaseline
     ? Object.fromEntries(flatSnapshots.map((f) => [f.flatId, f.closingAdvancePaise || 0]))
@@ -2530,10 +2635,35 @@ billingRoutes.post("/month-close/:id/approve", requireRole("chairman", "treasure
     }
 
     const existingPeriodBills = await db
-      .select({ id: bills.id, flatId: bills.flatId, paidPaise: bills.paidPaise })
+      .select({
+        id: bills.id,
+        flatId: bills.flatId,
+        paidPaise: bills.paidPaise,
+        status: bills.status,
+        billNo: bills.billNo,
+        totalPaise: bills.totalPaise,
+        arrearsPaise: bills.arrearsPaise,
+        interestPaise: bills.interestPaise,
+      })
       .from(bills)
       .where(and(eq(bills.societyId, auth.societyId), eq(bills.period, closing.period)));
     const billByFlat = new Map(existingPeriodBills.map((b) => [b.flatId, b]));
+
+    // Never write opening arrears onto a paid/rolled-over bill (resurrects or
+    // double-counts). Block the whole approve; committee books an adjustment instead.
+    const settledConflict = flatSnapshots.find((f) => {
+      const b = billByFlat.get(f.flatId);
+      return f.closingArrearsPaise > 0 && b && (b.status === "paid" || b.status === "rolled_over" || b.status === "cancelled");
+    });
+    if (settledConflict) {
+      return c.json(
+        {
+          error: "CONFLICT",
+          message: `Flat ${settledConflict.flatNo} already has a ${billByFlat.get(settledConflict.flatId)?.status} bill for ${closing.period}. Book opening arrears as an adjustment in an open month instead.`,
+        },
+        409,
+      );
+    }
     const dueDate = getLastDayOfMonth(closing.period);
 
     for (const f of flatSnapshots) {
@@ -2562,12 +2692,21 @@ billingRoutes.post("/month-close/:id/approve", requireRole("chairman", "treasure
             .onConflictDoNothing(),
           guard,
         );
-      } else if (existingBill && existingBill.paidPaise === 0) {
+      } else if (existingBill && existingBill.paidPaise === 0 && (f.closingArrearsPaise > 0 || existingBill.billNo.endsWith("-OPEN"))) {
         batchStmts.push(
           db
             .update(bills)
             .set({ arrearsPaise: f.closingArrearsPaise })
-            .where(and(eq(bills.id, existingBill.id), eq(bills.paidPaise, 0))),
+            .where(
+              and(
+                eq(bills.id, existingBill.id),
+                eq(bills.paidPaise, 0),
+                eq(bills.totalPaise, existingBill.totalPaise),
+                eq(bills.arrearsPaise, existingBill.arrearsPaise),
+                eq(bills.interestPaise, existingBill.interestPaise),
+                sql`${bills.status} NOT IN ('paid', 'rolled_over', 'cancelled')`,
+              ),
+            ),
           guard,
         );
       } else if (existingBill && existingBill.paidPaise > 0) {
@@ -2579,7 +2718,16 @@ billingRoutes.post("/month-close/:id/approve", requireRole("chairman", "treasure
               arrearsPaise: f.closingArrearsPaise,
               status: sql`CASE WHEN ${bills.paidPaise} >= ${bills.totalPaise} + ${f.closingArrearsPaise} + ${bills.interestPaise} THEN 'paid' ELSE 'part_paid' END`,
             })
-            .where(and(eq(bills.id, existingBill.id), eq(bills.paidPaise, existingBill.paidPaise))),
+            .where(
+              and(
+                eq(bills.id, existingBill.id),
+                eq(bills.paidPaise, existingBill.paidPaise),
+                eq(bills.totalPaise, existingBill.totalPaise),
+                eq(bills.arrearsPaise, existingBill.arrearsPaise),
+                eq(bills.interestPaise, existingBill.interestPaise),
+                sql`${bills.status} NOT IN ('paid', 'rolled_over', 'cancelled')`,
+              ),
+            ),
           guard,
         );
       }
@@ -3227,6 +3375,16 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
 
   const targetPeriod = body.targetPeriod?.trim() || null;
   let resolvedPaymentMode: "bank" | "cash" = body.paymentMode ?? "bank";
+  if (body.kind === "reversal" && !body.originalPaymentId) {
+    return c.json(
+      {
+        error: "BAD_REQUEST",
+        message:
+          "originalPaymentId is required for reversal so the cap is enforced per original payment. Select the original verified payment.",
+      },
+      400,
+    );
+  }
   if (body.kind === "reversal") {
     let origPayment: { id: string; amountPaise: number; method: string } | undefined;
     if (body.originalPaymentId) {
@@ -3266,6 +3424,15 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
           );
 
     const totalVerifiedPaise = verifiedRows.reduce((s, p) => s + p.amountPaise, 0);
+    if (body.paymentMode && origPayment) {
+      const origMode = origPayment.method === "cash" ? "cash" : "bank";
+      if (body.paymentMode !== origMode) {
+        return c.json(
+          { error: "BAD_REQUEST", message: `paymentMode must match original payment method (${origMode}).` },
+          400,
+        );
+      }
+    }
     if (!body.paymentMode) {
       const mappedModes = new Set(
         (targetPeriod || origPayment ? verifiedRows : []).map((p) =>
@@ -3292,7 +3459,12 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
           eq(billingAdjustments.kind, "reversal"),
           inArray(billingAdjustments.status, ["proposed", "approved"]),
           ...(origPayment
-            ? [eq(billingAdjustments.originalPaymentId, origPayment.id)]
+            ? [
+                or(
+                  eq(billingAdjustments.originalPaymentId, origPayment.id),
+                  isNull(billingAdjustments.originalPaymentId),
+                )!,
+              ]
             : targetPeriod
               ? [eq(billingAdjustments.targetPeriod, targetPeriod)]
               : []),
@@ -3446,6 +3618,16 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
     ) {
       return c.json({ error: "CONFLICT", message: "Insufficient advance balance on flat" }, 409);
     }
+    if (adj.kind === "reversal" && !adj.originalPaymentId) {
+      return c.json(
+        {
+          error: "CONFLICT",
+          message:
+            "This reversal was proposed without an original payment. Reject it and re-propose selecting the original verified payment.",
+        },
+        409,
+      );
+    }
     if (adj.kind === "reversal") {
       const verifiedRows = adj.originalPaymentId
         ? await db
@@ -3485,7 +3667,12 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
             eq(billingAdjustments.kind, "reversal"),
             eq(billingAdjustments.status, "approved"),
             ...(adj.originalPaymentId
-              ? [eq(billingAdjustments.originalPaymentId, adj.originalPaymentId)]
+              ? [
+                  or(
+                    eq(billingAdjustments.originalPaymentId, adj.originalPaymentId),
+                    isNull(billingAdjustments.originalPaymentId),
+                  )!,
+                ]
               : adj.targetPeriod
                 ? [eq(billingAdjustments.targetPeriod, adj.targetPeriod)]
                 : []),
@@ -3525,7 +3712,7 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
   // Atomic SQL cumulative reversal cap guard inside db.batch (blocks concurrent reversal approvals)
   if (flat && adj.kind === "reversal" && reversalTotalVerifiedPaise !== null) {
     const scopeSql = adj.originalPaymentId
-      ? sql`AND original_payment_id = ${adj.originalPaymentId}`
+      ? sql`AND (original_payment_id = ${adj.originalPaymentId} OR original_payment_id IS NULL)`
       : adj.targetPeriod
         ? sql`AND target_period = ${adj.targetPeriod}`
         : sql``;
@@ -3536,6 +3723,15 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
       .from(societies)
       .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
     adjBatch.push(revCapGuard);
+    // Canonical global cap: total approved reversals for the flat can never exceed
+    // total verified payments for the flat, whatever scope each reversal used.
+    const globalCapGuard = db
+      .select({
+        ok: sql<number>`CASE WHEN (SELECT COALESCE(SUM(amount_paise), 0) FROM billing_adjustments WHERE society_id = ${auth.societyId} AND flat_id = ${flat.id} AND kind = 'reversal' AND status = 'approved') > (SELECT COALESCE(SUM(amount_paise), 0) FROM payments WHERE society_id = ${auth.societyId} AND flat_id = ${flat.id} AND status = 'verified') THEN json(char(33)) ELSE 1 END`,
+      })
+      .from(societies)
+      .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
+    adjBatch.push(globalCapGuard);
   }
 
   if (flat) {
@@ -3725,6 +3921,12 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
             .update(flats)
             .set({ pendingDebitPaise: sql`${flats.pendingDebitPaise} + ${adj.amountPaise}` })
             .where(eq(flats.id, flat.id)),
+          // Marker: entered pending debit, not yet consumed by bill generation.
+          // Snapshot counts it in arrears until generation stamps the period.
+          db
+            .update(billingAdjustments)
+            .set({ pendingDebitAppliedPeriod: "pending" })
+            .where(eq(billingAdjustments.id, id)),
         );
       }
     } else if (adj.kind === "debit_adjustment") {
@@ -3769,6 +3971,12 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
             .update(flats)
             .set({ pendingDebitPaise: sql`${flats.pendingDebitPaise} + ${adj.amountPaise}` })
             .where(eq(flats.id, flat.id)),
+          // Marker: entered pending debit, not yet consumed by bill generation.
+          // Snapshot counts it in arrears until generation stamps the period.
+          db
+            .update(billingAdjustments)
+            .set({ pendingDebitAppliedPeriod: "pending" })
+            .where(eq(billingAdjustments.id, id)),
         );
       }
     }

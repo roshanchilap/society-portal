@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
 import {
+  billingAdjustments,
   bills,
   billItems,
   chargeHeads,
@@ -278,10 +279,29 @@ export async function generateBillsForSociety(
         db
           .update(flats)
           .set({
-            advancePaise: advanceAvail - advanceApplied,
-            pendingDebitPaise: 0,
+            // Decrement, never absolute-write: a concurrently approved adjustment
+            // increment between read and batch must not be lost.
+            advancePaise: sql`${flats.advancePaise} - ${advanceApplied}`,
+            pendingDebitPaise: sql`${flats.pendingDebitPaise} - ${pendingDebit}`,
           })
           .where(eq(flats.id, flat.id)),
+      );
+    }
+    if (pendingDebit > 0) {
+      // Stamp consumed pending-debit adjustments so snapshots stop counting them
+      // separately (the amount now lives in this bill's arrears).
+      statements.push(
+        db
+          .update(billingAdjustments)
+          .set({ pendingDebitAppliedPeriod: period })
+          .where(
+            and(
+              eq(billingAdjustments.societyId, societyId),
+              eq(billingAdjustments.flatId, flat.id),
+              eq(billingAdjustments.status, "approved"),
+              eq(billingAdjustments.pendingDebitAppliedPeriod, "pending"),
+            ),
+          ),
       );
     }
 
@@ -451,9 +471,11 @@ export async function verifyAndAllocatePayment(
       snapBillPaidPaise = 0;
       snapAdvanceAppliedPaise = 0;
       snapPenaltyPaise = 0;
+      const arrearsOverlapByBill = new Map<string, number>();
       for (const a of sortedAllocs) {
         const b = a.bill;
         const overlap = Math.min(b.arrearsPaise, priorUnpaidBefore);
+        arrearsOverlapByBill.set(b.id, overlap);
         const nonOverlappingArrears = Math.max(0, b.arrearsPaise - overlap);
         snapBillTotalPaise += b.totalPaise + nonOverlappingArrears + b.interestPaise;
         snapBillPaidPaise += b.paidPaise + a.alloc;
@@ -472,10 +494,24 @@ export async function verifyAndAllocatePayment(
           .from(billItems)
           .leftJoin(chargeHeads, eq(billItems.chargeHeadId, chargeHeads.id))
           .where(and(eq(billItems.societyId, opts.societyId), eq(billItems.billId, a.bill.id)));
+        let remainingOverlap = arrearsOverlapByBill.get(a.bill.id) ?? 0;
         for (const it of bItems) {
+          // Arrears-like items on a later bill re-list prior bills already itemized
+          // above; reduce them by the overlap so items sum to the receipt total.
+          let amountPaise = it.amountPaise;
+          const isArrearsLike =
+            it.description === "Previous Arrears" ||
+            it.description === "Pending Reversal / Debit" ||
+            it.description.startsWith("Closed-Month Reversal");
+          if (isArrearsLike && remainingOverlap > 0) {
+            const cut = Math.min(amountPaise, remainingOverlap);
+            amountPaise -= cut;
+            remainingOverlap -= cut;
+            if (amountPaise === 0) continue;
+          }
           snapItems.push({
             description: sortedAllocs.length > 1 ? `[${a.bill.period}] ${it.description}` : it.description,
-            amountPaise: it.amountPaise,
+            amountPaise,
           });
         }
       }

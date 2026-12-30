@@ -1194,6 +1194,10 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
     INSERT INTO bills (id, society_id, flat_id, period, bill_no, total_paise, arrears_paise, interest_paise, paid_paise, due_date, status, created_by, created_at) VALUES
       ('bill-mm-1', 'soc-a', 'flat-mm', '2026-11', '2026-11-402', 100000, 0, 0, 0, '2026-11-30', 'issued', 'u-chair', '${now}'),
       ('bill-mm-2', 'soc-a', 'flat-mm', '2026-12', '2026-12-402', 120000, 100000, 0, 0, '2026-12-31', 'issued', 'u-chair', '${now}');
+    INSERT INTO bill_items (id, society_id, bill_id, description, amount_paise) VALUES
+      ('bi-mm-1', 'soc-a', 'bill-mm-1', 'Maintenance', 100000),
+      ('bi-mm-2', 'soc-a', 'bill-mm-2', 'Maintenance', 120000),
+      ('bi-mm-3', 'soc-a', 'bill-mm-2', 'Previous Arrears', 100000);
   `);
   const impMm = await req(
     "/api/billing/reconciliation/import",
@@ -1212,6 +1216,11 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
   const mmPayId = (await mmApp.json()).paymentId;
   const mmSnap = (await (await req(`/api/billing/payments/${mmPayId}/receipt`, "GET", null, chairTok)).json()).receipt;
   assert.equal(mmSnap.billTotalPaise, 220000);
+  assert.equal(
+    mmSnap.items.reduce((sum, it) => sum + it.amountPaise, 0),
+    mmSnap.billTotalPaise,
+    "receipt items sum must equal bill total (no Previous Arrears double-count)",
+  );
   assert.equal(mmSnap.billPaidPaise, 150000);
   assert.equal(mmSnap.balanceRemainingPaise, 70000);
 
@@ -1238,8 +1247,65 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
   assert.equal(typeof expSummaryRes.summary.approvedTotalPaise, "number");
   assert.equal(typeof expSummaryRes.summary.paidTotalPaise, "number");
 
+
+  // Must-fix: pre-paid expense matched to debit, unmatch restores paid + original paidAt
+  const prePaidExpRes = await req(
+    "/api/expenses",
+    "POST",
+    { title: "Prepaid Vendor", category: "repairs", amountPaise: 51000, expenseDate: "2026-12-20", paymentMode: "bank" },
+    treasTok,
+  );
+  const prePaidExpId = (await prePaidExpRes.json()).expense.id;
+  await req(`/api/expenses/${prePaidExpId}/review`, "POST", { action: "approve" }, chairTok);
+  sqlite.prepare("UPDATE expenses SET status = 'paid', paid_at = '2026-12-20T09:30:00.000Z' WHERE id = ?").run(prePaidExpId);
+  await req(
+    "/api/billing/reconciliation/import",
+    "POST",
+    { fileName: "prepaid.csv", rows: [{ txnDate: "2026-12-21", amountPaise: 51000, direction: "debit", narration: "NEFT PREPAID VENDOR" }] },
+    treasTok,
+  );
+  const qPre = await (await req("/api/billing/reconciliation/queue?status=unmatched", "GET", null, treasTok)).json();
+  const preTxn = qPre.debitTransactions.find((d) => d.narration.includes("NEFT PREPAID VENDOR"));
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${preTxn.id}/match-debit`, "POST", { expenseId: prePaidExpId }, chairTok)).status,
+    200,
+  );
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${preTxn.id}/unmatch-debit`, "POST", {}, treasTok)).status,
+    200,
+  );
+  const prePaidAfter = sqlite.prepare("SELECT status, paid_at FROM expenses WHERE id = ?").get(prePaidExpId);
+  assert.equal(prePaidAfter.status, "paid");
+  assert.equal(prePaidAfter.paid_at, "2026-12-20T09:30:00.000Z");
+
+  // Must-fix: legacy bank-charge row with ambiguous fingerprint -> unmatch 409, force unmatches
+  sqlite.exec(`
+    INSERT INTO bank_imports (id, society_id, file_name, period_from, period_to, rows_total, rows_new, rows_duplicate, rows_matched, status, uploaded_by, created_at)
+    VALUES ('imp-legacy-chg', 'soc-a', 'legacy.csv', '2026-12-01', '2026-12-31', 1, 1, 0, 1, 'applied', 'u-treas', '${now}');
+    INSERT INTO bank_transactions (id, society_id, import_id, line_hash, txn_date, amount_paise, direction, narration, match_status, match_confidence, ignore_reason, matched_by, matched_at, created_at)
+    VALUES ('btxn-legacy-chg', 'soc-a', 'imp-legacy-chg', 'hash-legacy-chg', '2026-12-26', 9900, 'debit', 'LEGACY SMS CHARGE', 'matched', 'none', 'bank_charge', 'u-chair', '${now}', '${now}');
+    INSERT INTO expenses (id, society_id, category, title, amount_paise, expense_date, payment_mode, status, note, proposed_by, approved_by, approved_at, paid_at, created_at) VALUES
+      ('exp-legacy-1', 'soc-a', 'bank_charges', 'Bank Charges (2026-12-26)', 9900, '2026-12-26', 'bank', 'paid', 'LEGACY SMS CHARGE', 'u-treas', 'u-chair', '${now}', '2026-12-26T00:00:00.000Z', '${now}'),
+      ('exp-legacy-2', 'soc-a', 'bank_charges', 'Bank Charges (2026-12-26)', 9900, '2026-12-26', 'bank', 'paid', 'LEGACY SMS CHARGE', 'u-treas', 'u-chair', '${now}', '2026-12-26T00:00:00.000Z', '${now}');
+  `);
+  assert.equal(
+    (await req("/api/billing/reconciliation/transactions/btxn-legacy-chg/unmatch-debit", "POST", {}, treasTok)).status,
+    409,
+  );
+  assert.equal(
+    (await req("/api/billing/reconciliation/transactions/btxn-legacy-chg/unmatch-debit", "POST", { force: true }, treasTok)).status,
+    200,
+  );
+  assert.equal(
+    sqlite.prepare("SELECT count(*) AS c FROM expenses WHERE id IN ('exp-legacy-1','exp-legacy-2')").get().c,
+    2,
+    "force unmatch must not guess-delete ambiguous legacy expenses",
+  );
+
   // Cron handler smoke test: no FK error, no duplicate skip spam
-  const { runScheduledBilling } = await import(`file://${outFile.replace(/\\/g, "/")}`);
+  const { runScheduledBilling, periodRange } = await import(`file://${outFile.replace(/\\/g, "/")}`);
+  assert.deepEqual(periodRange("2026-09", "2027-02"), ["2026-09", "2026-10", "2026-11", "2026-12", "2027-01", "2027-02"]);
+  assert.equal(periodRange("2025-01", "2027-02", 12).length, 12);
   await runScheduledBilling(env, "2027-02-01");
   await runScheduledBilling(env, "2027-02-02");
   const skipLogs = sqlite

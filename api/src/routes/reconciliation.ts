@@ -1475,6 +1475,9 @@ reconciliationRoutes.post("/transactions/:id/match-debit", async (c) => {
         .set({
           matchStatus: "matched",
           matchedExpenseId: exp.id,
+          // Remember pre-match state so unmatch restores exactly (pre-paid stays paid)
+          matchedExpensePrevStatus: exp.status,
+          matchedExpensePrevPaidAt: exp.paidAt,
           ignoreReason: `expense:${exp.id}`,
           matchedBy: auth.sub,
           matchedAt: now,
@@ -1593,7 +1596,12 @@ reconciliationRoutes.post("/transactions/:id/match-debit", async (c) => {
       action: "reconciliation.debit_categorize",
       entity: "bank_transaction",
       entityId: txn.id,
-      diffJson: JSON.stringify({ category: cat, amountPaise: txn.amountPaise, txnDate: txn.txnDate }),
+      diffJson: JSON.stringify({
+        category: cat,
+        amountPaise: txn.amountPaise,
+        txnDate: txn.txnDate,
+        expenseId: autoExpenseId,
+      }),
       createdAt: now,
     }),
   );
@@ -1656,6 +1664,8 @@ reconciliationRoutes.post("/transactions/:id/unmatch-debit", async (c) => {
       .set({
         matchStatus: "unmatched",
         matchedExpenseId: null,
+        matchedExpensePrevStatus: null,
+        matchedExpensePrevPaidAt: null,
         ignoreReason: null,
         matchedBy: null,
         matchedAt: null,
@@ -1674,7 +1684,47 @@ reconciliationRoutes.post("/transactions/:id/unmatch-debit", async (c) => {
       .where(and(eq(bankImports.societyId, auth.societyId), eq(bankImports.id, txn.importId))),
   ];
 
-  if (txn.matchedExpenseId) {
+  // Legacy bank-charge/interest rows categorized before matched_expense_id existed:
+  // 0026 links unique fingerprints; anything still unlinked is ambiguous. Never
+  // guess-delete an expense — block with 409 unless caller forces (audited).
+  let legacyAutoExpenseId: string | null = null;
+  if (
+    !txn.matchedExpenseId &&
+    (txn.ignoreReason === "bank_charge" || txn.ignoreReason === "interest")
+  ) {
+    const body = await c.req.json<{ force?: boolean }>().catch(() => ({}) as { force?: boolean });
+    const candidates = await db
+      .select({ id: expenses.id })
+      .from(expenses)
+      .where(
+        and(
+          eq(expenses.societyId, auth.societyId),
+          eq(expenses.category, txn.ignoreReason === "bank_charge" ? "bank_charges" : "interest"),
+          eq(expenses.amountPaise, txn.amountPaise),
+          eq(expenses.expenseDate, txn.txnDate),
+          eq(expenses.paymentMode, "bank"),
+          eq(expenses.status, "paid"),
+          eq(expenses.note, txn.narration),
+        ),
+      );
+    if (candidates.length === 1) {
+      legacyAutoExpenseId = candidates[0].id;
+    } else if (!body.force) {
+      return c.json(
+        {
+          error: "CONFLICT",
+          message:
+            candidates.length === 0
+              ? "Legacy bank-charge expense not found. Delete the auto-expense manually, then unmatch with force."
+              : "Multiple possible legacy bank-charge expenses. Link/delete manually, then unmatch with force.",
+        },
+        409,
+      );
+    }
+  }
+
+  const expenseToClean = txn.matchedExpenseId ?? legacyAutoExpenseId;
+  if (expenseToClean) {
     if (txn.ignoreReason === "bank_charge" || txn.ignoreReason === "interest") {
       unmatchOps.push(
         db
@@ -1682,12 +1732,20 @@ reconciliationRoutes.post("/transactions/:id/unmatch-debit", async (c) => {
           .where(
             and(
               eq(expenses.societyId, auth.societyId),
-              eq(expenses.id, txn.matchedExpenseId),
+              eq(expenses.id, expenseToClean),
               inArray(expenses.category, ["bank_charges", "interest"]),
             ),
           ),
       );
-    } else {
+    } else if (txn.matchedExpensePrevStatus === "paid") {
+      // Was already paid before matching: restore exact prior state, never demote.
+      unmatchOps.push(
+        db
+          .update(expenses)
+          .set({ status: "paid", paidAt: txn.matchedExpensePrevPaidAt })
+          .where(and(eq(expenses.societyId, auth.societyId), eq(expenses.id, expenseToClean))),
+      );
+    } else if (txn.matchedExpensePrevStatus === "approved") {
       unmatchOps.push(
         db
           .update(expenses)
@@ -1695,8 +1753,24 @@ reconciliationRoutes.post("/transactions/:id/unmatch-debit", async (c) => {
           .where(
             and(
               eq(expenses.societyId, auth.societyId),
-              eq(expenses.id, txn.matchedExpenseId),
+              eq(expenses.id, expenseToClean),
               eq(expenses.status, "paid"),
+            ),
+          ),
+      );
+    } else {
+      // Legacy match without prev-state: demote only if paidAt carries the
+      // match-set signature (txn date midnight); otherwise it was pre-paid.
+      unmatchOps.push(
+        db
+          .update(expenses)
+          .set({ status: "approved", paidAt: null })
+          .where(
+            and(
+              eq(expenses.societyId, auth.societyId),
+              eq(expenses.id, expenseToClean),
+              eq(expenses.status, "paid"),
+              eq(expenses.paidAt, `${txn.txnDate}T00:00:00.000Z`),
             ),
           ),
       );
