@@ -8,6 +8,8 @@
     "typecheck": "tsc --noEmit",
     "db:migrate:local": "wrangler d1 migrations apply society-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply society-db --remote",
+    "db:preflight": "node scripts/preflight-migrations.mjs --remote",
+    "db:preflight:fix": "node scripts/preflight-migrations.mjs --remote --fix",
     "seed:local": "node scripts/seed-local.mjs",
     "seed:remote-superadmin": "node scripts/seed-remote-superadmin.mjs",
     "test:isolation": "node --test scripts/test-isolation.mjs",

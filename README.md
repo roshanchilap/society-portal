@@ -64,12 +64,27 @@ npm run dev
 ```
 
 ### Production Deploy
+
+Use the enforced-order script from the repo root (backup → preflight → migrate → API → web):
+
 ```powershell
-cd society-cloudflare/api
-npm run db:migrate:remote
-npm run deploy
+.\deploy.ps1
+```
+
+Manual equivalent — **order matters, never deploy API code before migrations**
+(new code selects new columns and will 500; old code after migration is safe):
+
+```powershell
+cd api
+npx wrangler d1 export society-db --remote --output backup.sql   # 1. backup
+node scripts/preflight-migrations.mjs --remote                   # 2. preflight (add --fix to dedupe matched-expense links)
+npm run db:migrate:remote                                        # 3. migrations
+npm run deploy                                                   # 4. API, immediately after
 
 cd ../web
-npm run build
+npm run build                                                    # 5. web
 npx wrangler pages deploy dist --project-name=srtech-society --branch=main
 ```
+
+If preflight reports duplicate UTRs, clean them first (reject/reverse the duplicate
+payment, unmatch the duplicate bank txn) and rerun preflight until clean.
