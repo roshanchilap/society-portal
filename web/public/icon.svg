@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#312e81" />
+      <stop offset="50%" stop-color="#4f46e5" />
+      <stop offset="100%" stop-color="#7c3aed" />
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="42%" r="48%">
+      <stop offset="0%" stop-color="#a5b4fc" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#312e81" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="towerMain" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e0e7ff" />
+    </linearGradient>
+    <linearGradient id="towerSide" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#c7d2fe" />
+      <stop offset="100%" stop-color="#a5b4fc" />
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde68a" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed background for maskable icon safety -->
+  <rect width="512" height="512" fill="url(#bg)" />
+  <rect width="512" height="512" fill="url(#glow)" />
+
+  <!-- Subtle outer halo ring -->
+  <circle cx="256" cy="256" r="184" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="3" />
+
+  <!-- Left residential wing -->
+  <rect x="116" y="212" width="76" height="156" rx="12" fill="url(#towerSide)" />
+  <!-- Left wing windows -->
+  <rect x="132" y="232" width="16" height="18" rx="4" fill="#312e81" fill-opacity="0.65" />
+  <rect x="160" y="232" width="16" height="18" rx="4" fill="url(#gold)" />
+  <rect x="132" y="264" width="16" height="18" rx="4" fill="url(#gold)" />
+  <rect x="160" y="264" width="16" height="18" rx="4" fill="#312e81" fill-opacity="0.65" />
+  <rect x="132" y="296" width="16" height="18" rx="4" fill="#312e81" fill-opacity="0.65" />
+  <rect x="160" y="296" width="16" height="18" rx="4" fill="#312e81" fill-opacity="0.65" />
+
+  <!-- Right residential wing -->
+  <rect x="320" y="212" width="76" height="156" rx="12" fill="url(#towerSide)" />
+  <!-- Right wing windows -->
+  <rect x="336" y="232" width="16" height="18" rx="4" fill="url(#gold)" />
+  <rect x="364" y="232" width="16" height="18" rx="4" fill="#312e81" fill-opacity="0.65" />
+  <rect x="336" y="264" width="16" height="18" rx="4" fill="#312e81" fill-opacity="0.65" />
+  <rect x="364" y="264" width="16" height="18" rx="4" fill="url(#gold)" />
+  <rect x="336" y="296" width="16" height="18" rx="4" fill="#312e81" fill-opacity="0.65" />
+  <rect x="364" y="296" width="16" height="18" rx="4" fill="#312e81" fill-opacity="0.65" />
+
+  <!-- Center main tower with pitched crown -->
+  <path d="M180 156 L256 112 L332 156 L332 372 L180 372 Z" fill="url(#towerMain)" />
+  <!-- Golden roof accent -->
+  <path d="M170 162 L256 108 L342 162" fill="none" stroke="url(#gold)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Center tower windows -->
+  <rect x="206" y="182" width="22" height="24" rx="5" fill="#4f46e5" />
+  <rect x="245" y="182" width="22" height="24" rx="5" fill="url(#gold)" />
+  <rect x="284" y="182" width="22" height="24" rx="5" fill="#4f46e5" />
+
+  <rect x="206" y="222" width="22" height="24" rx="5" fill="url(#gold)" />
+  <rect x="245" y="222" width="22" height="24" rx="5" fill="#4f46e5" />
+  <rect x="284" y="222" width="22" height="24" rx="5" fill="url(#gold)" />
+
+  <rect x="206" y="262" width="22" height="24" rx="5" fill="#4f46e5" />
+  <rect x="245" y="262" width="22" height="24" rx="5" fill="#4f46e5" />
+  <rect x="284" y="262" width="22" height="24" rx="5" fill="#4f46e5" />
+
+  <!-- Grand entrance arch -->
+  <path d="M234 372 L234 326 C234 313 244 304 256 304 C268 304 278 313 278 326 L278 372 Z" fill="#312e81" />
+  <circle cx="256" cy="336" r="6" fill="url(#gold)" />
+
+  <!-- Ground / community base arc -->
+  <path d="M104 372 Q256 396 408 372" fill="none" stroke="url(#gold)" stroke-width="10" stroke-linecap="round" />
+</svg>

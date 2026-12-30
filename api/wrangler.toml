@@ -1,0 +1,21 @@
+name = "society-api"
+main = "src/index.ts"
+compatibility_date = "2025-03-17"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "society-db"
+database_id = "2ab74469-8fd9-4195-9cae-1c643fbe2447"
+migrations_dir = "drizzle"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "society-files"
+
+[vars]
+APP_ENV = "development"
+# Set JWT_SECRET via `wrangler secret put JWT_SECRET` (or .dev.vars locally)
+
+[triggers]
+# 18:30 UTC = 00:00 IST daily; handler runs monthly billing on IST day 1
+crons = ["30 18 * * *"]

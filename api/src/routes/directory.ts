@@ -1,0 +1,1554 @@
+import { and, asc, count, desc, eq, gte, inArray, isNull, like, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
+import { Hono } from "hono";
+import {
+  auditLog,
+  bills,
+  complaints,
+  flats,
+  noticeReads,
+  notices,
+  ownershipHistory,
+  payments,
+  pushSubscriptions,
+  societies,
+  societyContacts,
+  societyMembers,
+  supportMessages,
+  supportTickets,
+  users,
+} from "../db/schema";
+import { writeAuditLog } from "../lib/audit";
+import { generateTempPassword, hashPassword } from "../lib/crypto";
+import { newId, nowIso } from "../lib/ids";
+import { buildPaginationMeta, parsePagination } from "../lib/pagination";
+import { INVALID_MOBILE_MSG, normalizeIndianMobile } from "../lib/phone";
+import { getSocietyUsage } from "../lib/plans";
+import { sendPushToUsers } from "../lib/webpush";
+import { requireAuth, requireRole } from "../middleware/auth";
+import {
+  COMMITTEE_DIRECTORY_ROLES,
+  COMMITTEE_ROLES,
+  RESIDENT_ROLES,
+  SOCIETY_ASSIGNABLE_ROLES,
+  type AppVariables,
+  type Env,
+  type Role,
+} from "../types";
+
+export const directoryRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
+
+directoryRoutes.use("*", requireAuth);
+
+/* ---------------- SOCIETY INFO ---------------- */
+
+directoryRoutes.get("/society", async (c) => {
+  const auth = c.get("auth");
+  const db = drizzle(c.env.DB);
+  const [society] = await db
+    .select({
+      id: societies.id,
+      slug: societies.slug,
+      name: societies.name,
+      address: societies.address,
+      city: societies.city,
+      registrationNo: societies.registrationNo,
+      upiId: societies.upiId,
+      plan: societies.plan,
+      status: societies.status,
+    })
+    .from(societies)
+    .where(eq(societies.id, auth.societyId))
+    .limit(1);
+
+  if (!society) {
+    return c.json({ error: "NOT_FOUND", message: "Society not found" }, 404);
+  }
+  return c.json({ society });
+});
+
+directoryRoutes.patch("/society", requireRole("chairman"), async (c) => {
+  const auth = c.get("auth");
+  const body = await c.req.json<{
+    name?: string;
+    address?: string;
+    city?: string;
+    registrationNo?: string;
+    upiId?: string;
+  }>();
+
+  if (body.name !== undefined && !body.name.trim()) {
+    return c.json({ error: "BAD_REQUEST", message: "Society name cannot be empty" }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const updates: Record<string, unknown> = {};
+  if (body.name !== undefined) updates.name = body.name.trim();
+  if (body.address !== undefined) updates.address = body.address.trim();
+  if (body.city !== undefined) updates.city = body.city.trim();
+  if (body.registrationNo !== undefined) {
+    updates.registrationNo = body.registrationNo.trim() || null;
+  }
+  if (body.upiId !== undefined) updates.upiId = body.upiId.trim() || null;
+
+  if (Object.keys(updates).length > 0) {
+    await db.update(societies).set(updates).where(eq(societies.id, auth.societyId));
+  }
+
+  const [updated] = await db
+    .select({
+      id: societies.id,
+      slug: societies.slug,
+      name: societies.name,
+      address: societies.address,
+      city: societies.city,
+      registrationNo: societies.registrationNo,
+      upiId: societies.upiId,
+      plan: societies.plan,
+      status: societies.status,
+    })
+    .from(societies)
+    .where(eq(societies.id, auth.societyId))
+    .limit(1);
+
+  return c.json({ society: updated });
+});
+
+/* ---------------- UTILITY & EMERGENCY CONTACTS ---------------- */
+
+directoryRoutes.get("/contacts", async (c) => {
+  const auth = c.get("auth");
+  const db = drizzle(c.env.DB);
+  const rows = await db
+    .select()
+    .from(societyContacts)
+    .where(eq(societyContacts.societyId, auth.societyId))
+    .orderBy(societyContacts.category, societyContacts.name);
+  return c.json({ contacts: rows });
+});
+
+directoryRoutes.post("/contacts", requireRole(...COMMITTEE_DIRECTORY_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const body = await c.req.json<{
+    name?: string;
+    category?: string;
+    phone?: string;
+    notes?: string;
+  }>();
+
+  if (!body.name?.trim() || !body.phone?.trim()) {
+    return c.json({ error: "BAD_REQUEST", message: "name and phone are required" }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const id = newId();
+  await db.insert(societyContacts).values({
+    id,
+    societyId: auth.societyId,
+    name: body.name.trim(),
+    category: body.category?.trim() || "utility",
+    phone: body.phone.trim(),
+    notes: body.notes?.trim() || null,
+    createdBy: auth.sub,
+    createdAt: nowIso(),
+  });
+
+  const [created] = await db
+    .select()
+    .from(societyContacts)
+    .where(eq(societyContacts.id, id))
+    .limit(1);
+  return c.json({ contact: created }, 201);
+});
+
+directoryRoutes.patch("/contacts/:id", requireRole(...COMMITTEE_DIRECTORY_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const id = c.req.param("id");
+  const body = await c.req.json<{
+    name?: string;
+    category?: string;
+    phone?: string;
+    notes?: string | null;
+  }>();
+
+  if (!body.name?.trim() || !body.phone?.trim()) {
+    return c.json({ error: "BAD_REQUEST", message: "name and phone are required" }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const [existing] = await db
+    .select()
+    .from(societyContacts)
+    .where(and(eq(societyContacts.societyId, auth.societyId), eq(societyContacts.id, id)))
+    .limit(1);
+
+  if (!existing) {
+    return c.json({ error: "NOT_FOUND", message: "Contact not found" }, 404);
+  }
+
+  const isOfficeBearer = COMMITTEE_ROLES.includes(auth.role);
+  if (!isOfficeBearer && existing.createdBy !== auth.sub) {
+    return c.json(
+      { error: "FORBIDDEN", message: "Committee members can only edit contacts they added" },
+      403,
+    );
+  }
+
+  await db
+    .update(societyContacts)
+    .set({
+      name: body.name.trim(),
+      category: body.category?.trim() || existing.category,
+      phone: body.phone.trim(),
+      notes: body.notes !== undefined ? body.notes?.trim() || null : existing.notes,
+    })
+    .where(and(eq(societyContacts.societyId, auth.societyId), eq(societyContacts.id, id)));
+
+  const [updated] = await db
+    .select()
+    .from(societyContacts)
+    .where(eq(societyContacts.id, id))
+    .limit(1);
+
+  return c.json({ contact: updated });
+});
+
+directoryRoutes.delete("/contacts/:id", requireRole(...COMMITTEE_DIRECTORY_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const id = c.req.param("id");
+  const db = drizzle(c.env.DB);
+
+  const [existing] = await db
+    .select({ id: societyContacts.id, createdBy: societyContacts.createdBy })
+    .from(societyContacts)
+    .where(and(eq(societyContacts.societyId, auth.societyId), eq(societyContacts.id, id)))
+    .limit(1);
+
+  if (!existing) {
+    return c.json({ error: "NOT_FOUND", message: "Contact not found" }, 404);
+  }
+
+  const isOfficeBearer = COMMITTEE_ROLES.includes(auth.role);
+  if (!isOfficeBearer && existing.createdBy !== auth.sub) {
+    return c.json(
+      { error: "FORBIDDEN", message: "Committee members can only delete contacts they added" },
+      403,
+    );
+  }
+
+  await db
+    .delete(societyContacts)
+    .where(and(eq(societyContacts.societyId, auth.societyId), eq(societyContacts.id, id)));
+
+  return c.json({ ok: true });
+});
+
+/* ---------------- WEB PUSH (VAPID) SUBSCRIPTIONS ---------------- */
+
+directoryRoutes.get("/push/vapid-key", async (c) => {
+  return c.json({
+    publicKey: c.env.VAPID_PUBLIC_KEY || null,
+    configured: Boolean(c.env.VAPID_PUBLIC_KEY && c.env.VAPID_PRIVATE_KEY),
+  });
+});
+
+directoryRoutes.post("/push/subscribe", async (c) => {
+  const auth = c.get("auth");
+  const body = await c.req.json<{
+    endpoint?: string;
+    keys?: { p256dh?: string; auth?: string };
+  }>();
+
+  const endpoint = body.endpoint?.trim();
+  const p256dh = body.keys?.p256dh?.trim();
+  const authKey = body.keys?.auth?.trim();
+
+  if (!endpoint || !p256dh || !authKey) {
+    return c.json(
+      { error: "BAD_REQUEST", message: "endpoint and keys (p256dh, auth) are required" },
+      400,
+    );
+  }
+  try {
+    const parsedUrl = new URL(endpoint);
+    const host = parsedUrl.hostname.toLowerCase();
+    const allowedPushHost =
+      host === "fcm.googleapis.com" ||
+      host === "updates.push.services.mozilla.com" ||
+      host === "push.services.mozilla.com" ||
+      host.endsWith(".push.apple.com") ||
+      host.endsWith(".notify.windows.com") ||
+      host.endsWith(".push.microsoft.com");
+    if (parsedUrl.protocol !== "https:" || !allowedPushHost) {
+      return c.json({ error: "BAD_REQUEST", message: "Unsupported push subscription endpoint host" }, 400);
+    }
+  } catch {
+    return c.json({ error: "BAD_REQUEST", message: "Invalid push subscription endpoint URL" }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const [existingSub] = await db
+    .select({ userId: pushSubscriptions.userId })
+    .from(pushSubscriptions)
+    .where(eq(pushSubscriptions.endpoint, endpoint))
+    .limit(1);
+  if (existingSub && existingSub.userId !== auth.sub) {
+    return c.json({ error: "FORBIDDEN", message: "Push endpoint belongs to another user" }, 403);
+  }
+  const now = nowIso();
+  const ua = c.req.header("user-agent")?.slice(0, 200) || null;
+
+  await db
+    .insert(pushSubscriptions)
+    .values({
+      id: newId(),
+      societyId: auth.societyId,
+      userId: auth.sub,
+      endpoint,
+      p256dh,
+      auth: authKey,
+      userAgent: ua,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: pushSubscriptions.endpoint,
+      set: {
+        societyId: auth.societyId,
+        userId: auth.sub,
+        p256dh,
+        auth: authKey,
+        userAgent: ua,
+        updatedAt: now,
+      },
+    });
+
+  return c.json({ ok: true }, 201);
+});
+
+directoryRoutes.post("/push/unsubscribe", async (c) => {
+  const auth = c.get("auth");
+  const body = await c.req.json<{ endpoint?: string }>();
+  if (!body.endpoint?.trim()) {
+    return c.json({ error: "BAD_REQUEST", message: "endpoint is required" }, 400);
+  }
+  const db = drizzle(c.env.DB);
+  await db
+    .delete(pushSubscriptions)
+    .where(
+      and(
+        eq(pushSubscriptions.societyId, auth.societyId),
+        eq(pushSubscriptions.userId, auth.sub),
+        eq(pushSubscriptions.endpoint, body.endpoint.trim()),
+      ),
+    );
+  return c.json({ ok: true });
+});
+
+directoryRoutes.post("/push/test", async (c) => {
+  const auth = c.get("auth");
+  const result = await sendPushToUsers(c.env, auth.societyId, [auth.sub], {
+    title: "Society Portal Alerts Active",
+    body: "You will now receive lock-screen alerts for bills, receipts, and notices.",
+    url: "/dashboard",
+    tag: "test-push",
+  });
+  return c.json(result);
+});
+
+/* ---------------- SOCIETY SUPPORT INBOX (COMMITTEE -> SUPERADMIN) ---------------- */
+
+directoryRoutes.get("/support", requireRole(...COMMITTEE_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const db = drizzle(c.env.DB);
+  const rows = await db
+    .select({
+      id: supportTickets.id,
+      subject: supportTickets.subject,
+      message: supportTickets.message,
+      priority: supportTickets.priority,
+      status: supportTickets.status,
+      adminReply: supportTickets.adminReply,
+      repliedAt: supportTickets.repliedAt,
+      createdAt: supportTickets.createdAt,
+      senderName: users.name,
+    })
+    .from(supportTickets)
+    .innerJoin(users, eq(supportTickets.userId, users.id))
+    .where(eq(supportTickets.societyId, auth.societyId))
+    .orderBy(desc(supportTickets.createdAt))
+    .limit(50);
+
+  return c.json({ tickets: rows });
+});
+
+directoryRoutes.post("/support", requireRole(...COMMITTEE_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const body = await c.req.json<{
+    subject?: string;
+    message?: string;
+    priority?: "normal" | "urgent";
+  }>();
+
+  const subject = body.subject?.trim();
+  const message = body.message?.trim();
+  if (!subject || !message) {
+    return c.json({ error: "BAD_REQUEST", message: "subject and message are required" }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const id = newId();
+  const now = nowIso();
+  await db.insert(supportTickets).values({
+    id,
+    societyId: auth.societyId,
+    userId: auth.sub,
+    subject,
+    message,
+    priority: body.priority === "urgent" ? "urgent" : "normal",
+    status: "open",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const [created] = await db
+    .select()
+    .from(supportTickets)
+    .where(eq(supportTickets.id, id))
+    .limit(1);
+  return c.json({ ticket: created }, 201);
+});
+
+directoryRoutes.get("/support/:id/messages", requireRole(...COMMITTEE_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const ticketId = c.req.param("id");
+  const db = drizzle(c.env.DB);
+
+  const [ticket] = await db
+    .select()
+    .from(supportTickets)
+    .where(and(eq(supportTickets.societyId, auth.societyId), eq(supportTickets.id, ticketId)))
+    .limit(1);
+
+  if (!ticket) {
+    return c.json({ error: "NOT_FOUND", message: "Ticket not found" }, 404);
+  }
+
+  const messages = await db
+    .select({
+      id: supportMessages.id,
+      senderId: supportMessages.senderId,
+      senderRole: supportMessages.senderRole,
+      senderName: users.name,
+      message: supportMessages.message,
+      createdAt: supportMessages.createdAt,
+    })
+    .from(supportMessages)
+    .innerJoin(users, eq(supportMessages.senderId, users.id))
+    .where(eq(supportMessages.ticketId, ticketId))
+    .orderBy(asc(supportMessages.createdAt));
+
+  return c.json({ ticket, messages });
+});
+
+directoryRoutes.post("/support/:id/messages", requireRole(...COMMITTEE_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const ticketId = c.req.param("id");
+  const body = await c.req.json<{ message?: string }>();
+  const message = body.message?.trim();
+  if (!message) {
+    return c.json({ error: "BAD_REQUEST", message: "message is required" }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const [ticket] = await db
+    .select()
+    .from(supportTickets)
+    .where(and(eq(supportTickets.societyId, auth.societyId), eq(supportTickets.id, ticketId)))
+    .limit(1);
+
+  if (!ticket) {
+    return c.json({ error: "NOT_FOUND", message: "Ticket not found" }, 404);
+  }
+
+  const now = nowIso();
+  const id = newId();
+  await db.batch([
+    db.insert(supportMessages).values({
+      id,
+      ticketId,
+      senderId: auth.sub,
+      senderRole: "society",
+      message,
+      createdAt: now,
+    }),
+    db
+      .update(supportTickets)
+      .set({
+        status: ticket.status === "resolved" ? "open" : ticket.status,
+        updatedAt: now,
+      })
+      .where(eq(supportTickets.id, ticketId)),
+  ]);
+
+  return c.json({ ok: true, id }, 201);
+});
+
+/* ---------------- AUDIT LOG (COMMITTEE VIEW) ---------------- */
+
+directoryRoutes.get("/audit-log", requireRole(...COMMITTEE_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const db = drizzle(c.env.DB);
+  const { page, limit, offset } = parsePagination(c, 25, 100, 100);
+
+  const [[countRow], rows] = await Promise.all([
+    db.select({ total: count() }).from(auditLog).where(eq(auditLog.societyId, auth.societyId)),
+    db
+      .select({
+        id: auditLog.id,
+        action: auditLog.action,
+        entity: auditLog.entity,
+        entityId: auditLog.entityId,
+        diffJson: auditLog.diffJson,
+        createdAt: auditLog.createdAt,
+        actorName: users.name,
+        actorRole: societyMembers.role,
+      })
+      .from(auditLog)
+      .innerJoin(users, eq(auditLog.userId, users.id))
+      .leftJoin(
+        societyMembers,
+        and(eq(societyMembers.societyId, auth.societyId), eq(societyMembers.userId, auditLog.userId)),
+      )
+      .where(eq(auditLog.societyId, auth.societyId))
+      .orderBy(desc(auditLog.createdAt))
+      .limit(limit)
+      .offset(offset),
+  ]);
+
+  return c.json({
+    logs: rows,
+    pagination: buildPaginationMeta(page, limit, Number(countRow?.total ?? 0)),
+  });
+});
+
+/* ---------------- COMMITTEE MEMBERS ---------------- */
+
+directoryRoutes.get("/committee", async (c) => {
+  const auth = c.get("auth");
+  const db = drizzle(c.env.DB);
+
+  const rows = await db
+    .select({
+      id: societyMembers.id,
+      role: societyMembers.role,
+      name: users.name,
+      mobile: users.mobile,
+      avatarKey: users.avatarKey,
+      flatNo: flats.flatNo,
+    })
+    .from(societyMembers)
+    .innerJoin(users, eq(societyMembers.userId, users.id))
+    .leftJoin(flats, eq(societyMembers.flatId, flats.id))
+    .where(
+      and(
+        eq(societyMembers.societyId, auth.societyId),
+        inArray(societyMembers.role, [...COMMITTEE_DIRECTORY_ROLES]),
+        eq(users.status, "active"),
+      ),
+    )
+    .orderBy(users.name);
+
+  const roleOrder: Record<string, number> = {
+    chairman: 1,
+    secretary: 2,
+    treasurer: 3,
+    committee: 4,
+    manager: 5,
+  };
+  rows.sort((a, b) => (roleOrder[a.role] ?? 99) - (roleOrder[b.role] ?? 99) || a.name.localeCompare(b.name));
+
+  return c.json({ committee: rows });
+});
+
+/* ---------------- ALL SOCIETY MEMBERS DIRECTORY ---------------- */
+
+directoryRoutes.get("/members", async (c) => {
+  const auth = c.get("auth");
+  const canViewAllPhones = COMMITTEE_DIRECTORY_ROLES.includes(auth.role);
+  const db = drizzle(c.env.DB);
+  const { page, limit, offset } = parsePagination(c, 25, 200, 200);
+  const roleFilter = c.req.query("role")?.trim();
+  const q = c.req.query("q")?.trim();
+  const now = nowIso();
+
+  const conditions: SQL[] = [
+    eq(societyMembers.societyId, auth.societyId),
+    eq(users.status, "active"),
+    or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now))!,
+  ];
+
+  if (roleFilter === "committee") {
+    conditions.push(inArray(societyMembers.role, ["chairman", "secretary", "treasurer", "committee", "manager"]));
+  } else if (roleFilter && roleFilter !== "all") {
+    conditions.push(eq(societyMembers.role, roleFilter));
+  }
+
+  if (q) {
+    const pattern = `%${q}%`;
+    const searchConds: SQL[] = [like(users.name, pattern), like(flats.flatNo, pattern)];
+    if (canViewAllPhones) {
+      searchConds.push(like(users.mobile, pattern));
+    } else {
+      searchConds.push(and(eq(societyMembers.directoryOptIn, true), like(users.mobile, pattern))!);
+    }
+    conditions.push(or(...searchConds)!);
+  }
+
+  const whereClause = and(...conditions);
+
+  const [[countRow], rows] = await Promise.all([
+    db
+      .select({ total: count() })
+      .from(societyMembers)
+      .innerJoin(users, eq(societyMembers.userId, users.id))
+      .leftJoin(flats, eq(societyMembers.flatId, flats.id))
+      .where(whereClause),
+    db
+      .select({
+        id: societyMembers.id,
+        userId: users.id,
+        name: users.name,
+        mobile: users.mobile,
+        avatarKey: users.avatarKey,
+        role: societyMembers.role,
+        flatId: societyMembers.flatId,
+        flatNo: flats.flatNo,
+        validFrom: societyMembers.validFrom,
+        validTo: societyMembers.validTo,
+        directoryOptIn: societyMembers.directoryOptIn,
+      })
+      .from(societyMembers)
+      .innerJoin(users, eq(societyMembers.userId, users.id))
+      .leftJoin(flats, eq(societyMembers.flatId, flats.id))
+      .where(whereClause)
+      .orderBy(flats.flatNo, users.name)
+      .limit(limit)
+      .offset(offset),
+  ]);
+
+  const tenantFlatIds = Array.from(
+    new Set(rows.filter((r) => r.role === "tenant" && r.flatId).map((r) => r.flatId as string)),
+  );
+  const ownerRows =
+    tenantFlatIds.length > 0
+      ? await db
+          .select({
+            flatId: societyMembers.flatId,
+            name: users.name,
+            isPrimary: societyMembers.isPrimary,
+          })
+          .from(societyMembers)
+          .innerJoin(users, eq(societyMembers.userId, users.id))
+          .where(
+            and(
+              eq(societyMembers.societyId, auth.societyId),
+              inArray(societyMembers.flatId, tenantFlatIds),
+              eq(users.status, "active"),
+              or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now)),
+              notInArray(societyMembers.role, ["tenant", "family", "guard", "staff", "auditor"]),
+            ),
+          )
+          .orderBy(desc(societyMembers.isPrimary))
+      : [];
+  const ownerByFlat = new Map<string, string>();
+  for (const o of ownerRows) {
+    if (o.flatId && !ownerByFlat.has(o.flatId)) {
+      ownerByFlat.set(o.flatId, o.name);
+    }
+  }
+
+  const activeRows = rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    avatarKey: r.avatarKey,
+    role: r.role,
+    flatNo: r.flatNo,
+    flatOwnerName: r.role === "tenant" && r.flatId ? ownerByFlat.get(r.flatId) ?? null : null,
+    validTo: r.validTo,
+    directoryOptIn: r.directoryOptIn,
+    mobile: canViewAllPhones || r.directoryOptIn ? r.mobile : null,
+  }));
+
+  return c.json({
+    members: activeRows,
+    pagination: buildPaginationMeta(page, limit, Number(countRow?.total ?? 0)),
+  });
+});
+
+directoryRoutes.post(
+  "/members",
+  requireRole("chairman", "secretary"),
+  async (c) => {
+    const auth = c.get("auth");
+    const body = await c.req.json<{
+      name?: string;
+      mobile?: string;
+      role?: Role;
+      flatId?: string | null;
+      password?: string;
+    }>();
+
+    const name = body.name?.trim();
+    const mobile = normalizeIndianMobile(body.mobile);
+    const role: Role = body.role ?? "owner";
+
+    if (!mobile) {
+      return c.json({ error: "BAD_REQUEST", message: INVALID_MOBILE_MSG }, 400);
+    }
+    if (!name || !SOCIETY_ASSIGNABLE_ROLES.includes(role)) {
+      return c.json({ error: "BAD_REQUEST", message: "Valid name and assignable role required" }, 400);
+    }
+    if (auth.role !== "chairman" && !RESIDENT_ROLES.includes(role)) {
+      return c.json(
+        { error: "FORBIDDEN", message: "Only Chairman can assign committee or manager roles" },
+        403,
+      );
+    }
+
+    const db = drizzle(c.env.DB);
+    if (body.flatId) {
+      const [validFlat] = await db
+        .select({ id: flats.id })
+        .from(flats)
+        .where(and(eq(flats.id, body.flatId), eq(flats.societyId, auth.societyId), isNull(flats.deletedAt)))
+        .limit(1);
+      if (!validFlat) {
+        return c.json({ error: "NOT_FOUND", message: "Flat not found in this society" }, 404);
+      }
+    }
+
+    const now = nowIso();
+    const [existingUser] = await db.select().from(users).where(eq(users.mobile, mobile)).limit(1);
+    const userId = existingUser ? existingUser.id : newId();
+
+    let tempPassword: string | null = null;
+    if (!existingUser) {
+      const rawPass = body.password?.trim() || generateTempPassword();
+      if (!body.password?.trim()) tempPassword = rawPass;
+      await db.insert(users).values({
+        id: userId,
+        mobile,
+        name,
+        passwordHash: await hashPassword(rawPass),
+        mustChangePassword: !body.password?.trim(),
+        status: "active",
+        createdAt: now,
+      });
+    }
+
+    const [existingMember] = await db
+      .select()
+      .from(societyMembers)
+      .where(and(eq(societyMembers.societyId, auth.societyId), eq(societyMembers.userId, userId)))
+      .limit(1);
+
+    if (existingMember) {
+      if (auth.role !== "chairman" && COMMITTEE_DIRECTORY_ROLES.includes(existingMember.role as Role)) {
+        return c.json(
+          { error: "FORBIDDEN", message: "Only Chairman can modify committee members" },
+          403,
+        );
+      }
+      await db
+        .update(societyMembers)
+        .set({
+          role,
+          flatId: body.flatId !== undefined ? body.flatId || null : existingMember.flatId,
+          validTo: null,
+        })
+        .where(eq(societyMembers.id, existingMember.id));
+      return c.json({ ok: true, id: existingMember.id, updated: true, tempPassword }, 200);
+    }
+
+    const memberId = newId();
+    const usage = await getSocietyUsage(db, auth.societyId);
+    if (usage.membersCount >= usage.limits.maxMembers) {
+      return c.json(
+        {
+          error: "PLAN_LIMIT_REACHED",
+          message: `Plan limit reached: ${usage.plan} plan allows up to ${usage.limits.maxMembers} active members. Contact Superadmin to upgrade.`,
+        },
+        403,
+      );
+    }
+    await db.insert(societyMembers).values({
+      id: memberId,
+      societyId: auth.societyId,
+      userId,
+      flatId: body.flatId || null,
+      role,
+      isPrimary: role === "owner",
+      validFrom: now,
+      directoryOptIn: false,
+    });
+
+    await writeAuditLog(db, {
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "member.add",
+      entity: "society_member",
+      entityId: memberId,
+      diff: { actorRole: auth.role, name, role },
+    });
+
+    return c.json({ ok: true, id: memberId, tempPassword }, 201);
+  },
+);
+
+directoryRoutes.patch(
+  "/members/:memberId",
+  requireRole("chairman", "secretary"),
+  async (c) => {
+    const auth = c.get("auth");
+    const memberId = c.req.param("memberId");
+    const body = await c.req.json<{
+      flatId?: string | null;
+      role?: Role;
+      name?: string;
+      mobile?: string;
+      newPassword?: string;
+    }>();
+
+    const db = drizzle(c.env.DB);
+    const [target] = await db
+      .select()
+      .from(societyMembers)
+      .where(and(eq(societyMembers.societyId, auth.societyId), eq(societyMembers.id, memberId)))
+      .limit(1);
+
+    if (!target) {
+      return c.json({ error: "NOT_FOUND", message: "Member not found" }, 404);
+    }
+
+    if (auth.role !== "chairman" && COMMITTEE_DIRECTORY_ROLES.includes(target.role as Role)) {
+      return c.json(
+        { error: "FORBIDDEN", message: "Only Chairman can modify committee or manager accounts" },
+        403,
+      );
+    }
+
+    const nextRole = body.role ?? (target.role as Role);
+    if (!SOCIETY_ASSIGNABLE_ROLES.includes(nextRole)) {
+      return c.json({ error: "BAD_REQUEST", message: "Invalid role" }, 400);
+    }
+    if (target.userId === auth.sub && nextRole !== target.role) {
+      return c.json({ error: "FORBIDDEN", message: "You cannot change your own role" }, 403);
+    }
+    if (auth.role !== "chairman" && !RESIDENT_ROLES.includes(nextRole)) {
+      return c.json(
+        { error: "FORBIDDEN", message: "Only Chairman can assign committee or manager roles" },
+        403,
+      );
+    }
+
+    if (body.flatId) {
+      const [validFlat] = await db
+        .select({ id: flats.id })
+        .from(flats)
+        .where(and(eq(flats.id, body.flatId), eq(flats.societyId, auth.societyId), isNull(flats.deletedAt)))
+        .limit(1);
+      if (!validFlat) {
+        return c.json({ error: "NOT_FOUND", message: "Flat not found in this society" }, 404);
+      }
+    }
+
+    if (body.newPassword !== undefined && body.newPassword.trim() !== "") {
+      if (auth.role !== "chairman") {
+        return c.json(
+          { error: "FORBIDDEN", message: "Only Chairman can reset another member's password" },
+          403,
+        );
+      }
+      if (body.newPassword.trim().length < 6) {
+        return c.json({ error: "BAD_REQUEST", message: "New password must be 6+ characters" }, 400);
+      }
+      await db
+        .update(users)
+        .set({
+          passwordHash: await hashPassword(body.newPassword.trim()),
+          tokenVersion: sql`${users.tokenVersion} + 1`,
+          mustChangePassword: true,
+        })
+        .where(eq(users.id, target.userId));
+      await writeAuditLog(db, {
+        societyId: auth.societyId,
+        userId: auth.sub,
+        action: "member.password_reset",
+        entity: "user",
+        entityId: target.userId,
+      });
+    }
+
+    if (body.mobile !== undefined) {
+      const normalized = normalizeIndianMobile(body.mobile);
+      if (!normalized) {
+        return c.json({ error: "BAD_REQUEST", message: INVALID_MOBILE_MSG }, 400);
+      }
+      const [conflict] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.mobile, normalized))
+        .limit(1);
+      if (conflict && conflict.id !== target.userId) {
+        return c.json(
+          { error: "CONFLICT", message: "This mobile number is already registered to another user" },
+          409,
+        );
+      }
+      await db
+        .update(users)
+        .set({ mobile: normalized, ...(body.name?.trim() ? { name: body.name.trim() } : {}) })
+        .where(eq(users.id, target.userId));
+    } else if (body.name?.trim()) {
+      await db.update(users).set({ name: body.name.trim() }).where(eq(users.id, target.userId));
+    }
+
+    if (COMMITTEE_ROLES.includes(target.role as Role) && !COMMITTEE_ROLES.includes(nextRole)) {
+      const committeeRows = await db
+        .select({ id: societyMembers.id })
+        .from(societyMembers)
+        .where(
+          and(
+            eq(societyMembers.societyId, auth.societyId),
+            inArray(societyMembers.role, [...COMMITTEE_ROLES]),
+          ),
+        );
+      if (committeeRows.length <= 1) {
+        return c.json(
+          { error: "CONFLICT", message: "Cannot remove the last committee admin" },
+          409,
+        );
+      }
+    }
+
+    await db
+      .update(societyMembers)
+      .set({
+        flatId: body.flatId !== undefined ? body.flatId || null : target.flatId,
+        role: nextRole,
+      })
+      .where(eq(societyMembers.id, target.id));
+
+    return c.json({ ok: true });
+  },
+);
+
+directoryRoutes.delete(
+  "/members/:memberId",
+  requireRole("chairman"),
+  async (c) => {
+    const auth = c.get("auth");
+    const memberId = c.req.param("memberId");
+    const db = drizzle(c.env.DB);
+
+    const [target] = await db
+      .select()
+      .from(societyMembers)
+      .where(and(eq(societyMembers.societyId, auth.societyId), eq(societyMembers.id, memberId)))
+      .limit(1);
+
+    if (!target) {
+      return c.json({ error: "NOT_FOUND", message: "Member not found" }, 404);
+    }
+
+    if (target.userId === auth.sub) {
+      return c.json({ error: "CONFLICT", message: "You cannot delete yourself" }, 409);
+    }
+
+    if (COMMITTEE_ROLES.includes(target.role as Role)) {
+      const committeeRows = await db
+        .select({ id: societyMembers.id })
+        .from(societyMembers)
+        .where(
+          and(
+            eq(societyMembers.societyId, auth.societyId),
+            inArray(societyMembers.role, [...COMMITTEE_ROLES]),
+          ),
+        );
+      if (committeeRows.length <= 1) {
+        return c.json(
+          { error: "CONFLICT", message: "Cannot delete the last committee admin" },
+          409,
+        );
+      }
+    }
+
+    await db
+      .delete(societyMembers)
+      .where(and(eq(societyMembers.societyId, auth.societyId), eq(societyMembers.id, memberId)));
+
+    return c.json({ ok: true });
+  },
+);
+
+directoryRoutes.post("/committee", requireRole("chairman"), async (c) => {
+  const auth = c.get("auth");
+  const body = await c.req.json<{
+    name?: string;
+    mobile?: string;
+    role?: Role;
+    flatId?: string | null;
+  }>();
+
+  const name = body.name?.trim();
+  const mobile = normalizeIndianMobile(body.mobile);
+  const role = body.role ?? "committee";
+
+  if (!mobile) {
+    return c.json({ error: "BAD_REQUEST", message: INVALID_MOBILE_MSG }, 400);
+  }
+  if (!name || !COMMITTEE_DIRECTORY_ROLES.includes(role)) {
+    return c.json({ error: "BAD_REQUEST", message: "Valid name and committee role required" }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const now = nowIso();
+  const [existingUser] = await db.select().from(users).where(eq(users.mobile, mobile)).limit(1);
+  const userId = existingUser ? existingUser.id : newId();
+
+  let tempPassword: string | null = null;
+  if (!existingUser) {
+    tempPassword = generateTempPassword();
+    const passwordHash = await hashPassword(tempPassword);
+    await db.insert(users).values({
+      id: userId,
+      mobile,
+      name,
+      passwordHash,
+      mustChangePassword: true,
+      status: "active",
+      createdAt: now,
+    });
+  }
+
+  const [existingMember] = await db
+    .select()
+    .from(societyMembers)
+    .where(and(eq(societyMembers.societyId, auth.societyId), eq(societyMembers.userId, userId)))
+    .limit(1);
+
+  if (existingMember) {
+    await db
+      .update(societyMembers)
+      .set({
+        role,
+        flatId: body.flatId !== undefined ? body.flatId || null : existingMember.flatId,
+      })
+      .where(eq(societyMembers.id, existingMember.id));
+  } else {
+    await db.insert(societyMembers).values({
+      id: newId(),
+      societyId: auth.societyId,
+      userId,
+      flatId: body.flatId || null,
+      role,
+      isPrimary: false,
+      validFrom: now,
+      directoryOptIn: true,
+    });
+  }
+
+  return c.json({ ok: true, userId, role, tempPassword }, 201);
+});
+
+directoryRoutes.patch("/committee/:memberId", requireRole("chairman"), async (c) => {
+  const auth = c.get("auth");
+  const memberId = c.req.param("memberId");
+  const body = await c.req.json<{ role?: Role }>();
+
+  const db = drizzle(c.env.DB);
+  const [target] = await db
+    .select()
+    .from(societyMembers)
+    .where(and(eq(societyMembers.societyId, auth.societyId), eq(societyMembers.id, memberId)))
+    .limit(1);
+
+  if (!target) {
+    return c.json({ error: "NOT_FOUND", message: "Member not found" }, 404);
+  }
+
+  const nextRole = body.role ?? "owner";
+  if (!COMMITTEE_ROLES.includes(nextRole)) {
+    const committeeCount = await db
+      .select({ id: societyMembers.id })
+      .from(societyMembers)
+      .where(
+        and(
+          eq(societyMembers.societyId, auth.societyId),
+          inArray(societyMembers.role, [...COMMITTEE_ROLES]),
+        ),
+      );
+    if (committeeCount.length <= 1) {
+      return c.json(
+        { error: "CONFLICT", message: "Assign another committee member before stepping down the last admin" },
+        409,
+      );
+    }
+  }
+
+  await db
+    .update(societyMembers)
+    .set({ role: nextRole })
+    .where(eq(societyMembers.id, target.id));
+
+  return c.json({ ok: true, role: nextRole });
+});
+
+/* ---------------- NOTIFICATIONS INBOX ---------------- */
+
+directoryRoutes.get("/notifications", async (c) => {
+  const auth = c.get("auth");
+  const db = drizzle(c.env.DB);
+  const isCommittee = COMMITTEE_ROLES.includes(auth.role);
+
+  const allNotices = await db
+    .select({
+      id: notices.id,
+      title: notices.title,
+      category: notices.category,
+      expiresAt: notices.expiresAt,
+      publishedAt: notices.publishedAt,
+    })
+    .from(notices)
+    .where(and(eq(notices.societyId, auth.societyId), isNull(notices.deletedAt)))
+    .orderBy(desc(notices.publishedAt))
+    .limit(15);
+
+  const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+  const activeNotices = allNotices.filter((n) => !n.expiresAt || n.expiresAt >= todayIst);
+
+  const readRows = await db
+    .select({ noticeId: noticeReads.noticeId })
+    .from(noticeReads)
+    .where(and(eq(noticeReads.societyId, auth.societyId), eq(noticeReads.userId, auth.sub)));
+  const readSet = new Set(readRows.map((r) => r.noticeId));
+
+  const items: Array<{
+    id: string;
+    refId?: string;
+    type: "notice" | "payment" | "complaint" | "bill";
+    title: string;
+    subtitle: string;
+    to: string;
+    unread: boolean;
+    createdAt: string;
+  }> = [];
+
+  for (const n of activeNotices) {
+    items.push({
+      id: `notice-${n.id}`,
+      refId: n.id,
+      type: "notice",
+      title: n.title,
+      subtitle: `Notice · ${n.category}`,
+      to: "/notices",
+      unread: !readSet.has(n.id),
+      createdAt: n.publishedAt,
+    });
+  }
+
+  if (auth.flatId) {
+    const unpaidFlatBills = await db
+      .select({
+        id: bills.id,
+        period: bills.period,
+        totalPaise: bills.totalPaise,
+        arrearsPaise: bills.arrearsPaise,
+        interestPaise: bills.interestPaise,
+        paidPaise: bills.paidPaise,
+        dueDate: bills.dueDate,
+        createdAt: bills.createdAt,
+      })
+      .from(bills)
+      .where(
+        and(
+          eq(bills.societyId, auth.societyId),
+          eq(bills.flatId, auth.flatId),
+          inArray(bills.status, ["issued", "part_paid", "overdue"]),
+        ),
+      )
+      .orderBy(desc(bills.createdAt))
+      .limit(5);
+
+    for (const b of unpaidFlatBills) {
+      const due = Math.max(0, b.totalPaise + b.arrearsPaise + b.interestPaise - b.paidPaise);
+      if (due === 0) continue;
+      items.push({
+        id: `bill-${b.id}`,
+        refId: b.id,
+        type: "bill",
+        title: `Maintenance bill for ${b.period}`,
+        subtitle: `₹${(due / 100).toLocaleString("en-IN")} due by ${b.dueDate}`,
+        to: "/billing",
+        unread: true,
+        createdAt: b.createdAt,
+      });
+    }
+  }
+
+  if (isCommittee) {
+    const pendingPayments = await db
+      .select({
+        id: payments.id,
+        amountPaise: payments.amountPaise,
+        flatNo: flats.flatNo,
+        createdAt: payments.createdAt,
+      })
+      .from(payments)
+      .innerJoin(flats, eq(payments.flatId, flats.id))
+      .where(and(eq(payments.societyId, auth.societyId), eq(payments.status, "submitted")))
+      .orderBy(desc(payments.createdAt))
+      .limit(10);
+
+    for (const p of pendingPayments) {
+      items.push({
+        id: `pay-${p.id}`,
+        type: "payment",
+        title: `Verify payment from Flat ${p.flatNo}`,
+        subtitle: `₹${(p.amountPaise / 100).toLocaleString("en-IN")} awaiting approval`,
+        to: "/billing",
+        unread: true,
+        createdAt: p.createdAt,
+      });
+    }
+
+    const openComplaints = await db
+      .select({
+        id: complaints.id,
+        title: complaints.title,
+        createdAt: complaints.createdAt,
+      })
+      .from(complaints)
+      .where(and(eq(complaints.societyId, auth.societyId), eq(complaints.status, "open")))
+      .orderBy(desc(complaints.createdAt))
+      .limit(5);
+
+    for (const comp of openComplaints) {
+      items.push({
+        id: `comp-${comp.id}`,
+        type: "complaint",
+        title: comp.title,
+        subtitle: "Open complaint",
+        to: "/complaints",
+        unread: true,
+        createdAt: comp.createdAt,
+      });
+    }
+  }
+
+  items.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  const unreadCount = items.filter((i) => i.unread).length;
+
+  return c.json({ items: items.slice(0, 15), unreadCount });
+});
+
+directoryRoutes.post("/notifications/mark-read", async (c) => {
+  const auth = c.get("auth");
+  const db = drizzle(c.env.DB);
+  const now = nowIso();
+
+  const allNotices = await db
+    .select({ id: notices.id })
+    .from(notices)
+    .where(and(eq(notices.societyId, auth.societyId), isNull(notices.deletedAt)));
+
+  for (const n of allNotices) {
+    await db
+      .insert(noticeReads)
+      .values({
+        societyId: auth.societyId,
+        noticeId: n.id,
+        userId: auth.sub,
+        readAt: now,
+      })
+      .onConflictDoNothing();
+  }
+
+  return c.json({ ok: true });
+});
+
+/* ---------------- WEB PUSH (VAPID) SUBSCRIPTIONS ---------------- */
+
+directoryRoutes.get("/push/vapid-key", async (c) => {
+  return c.json({
+    publicKey: c.env.VAPID_PUBLIC_KEY || null,
+    configured: Boolean(c.env.VAPID_PUBLIC_KEY && c.env.VAPID_PRIVATE_KEY),
+  });
+});
+
+directoryRoutes.post("/push/subscribe", async (c) => {
+  const auth = c.get("auth");
+  const body = await c.req.json<{
+    endpoint?: string;
+    keys?: { p256dh?: string; auth?: string };
+  }>();
+
+  const endpoint = body.endpoint?.trim();
+  const p256dh = body.keys?.p256dh?.trim();
+  const authKey = body.keys?.auth?.trim();
+
+  if (!endpoint || !p256dh || !authKey) {
+    return c.json(
+      { error: "BAD_REQUEST", message: "endpoint and keys (p256dh, auth) are required" },
+      400,
+    );
+  }
+  try {
+    const parsedUrl = new URL(endpoint);
+    const host = parsedUrl.hostname.toLowerCase();
+    const allowedPushHost =
+      host === "fcm.googleapis.com" ||
+      host === "updates.push.services.mozilla.com" ||
+      host === "push.services.mozilla.com" ||
+      host.endsWith(".push.apple.com") ||
+      host.endsWith(".notify.windows.com") ||
+      host.endsWith(".push.microsoft.com");
+    if (parsedUrl.protocol !== "https:" || !allowedPushHost) {
+      return c.json({ error: "BAD_REQUEST", message: "Unsupported push subscription endpoint host" }, 400);
+    }
+  } catch {
+    return c.json({ error: "BAD_REQUEST", message: "Invalid push subscription endpoint URL" }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const [existingSub] = await db
+    .select({ userId: pushSubscriptions.userId })
+    .from(pushSubscriptions)
+    .where(eq(pushSubscriptions.endpoint, endpoint))
+    .limit(1);
+  if (existingSub && existingSub.userId !== auth.sub) {
+    return c.json({ error: "FORBIDDEN", message: "Push endpoint belongs to another user" }, 403);
+  }
+  const now = nowIso();
+  const ua = c.req.header("user-agent")?.slice(0, 200) || null;
+
+  await db
+    .insert(pushSubscriptions)
+    .values({
+      id: newId(),
+      societyId: auth.societyId,
+      userId: auth.sub,
+      endpoint,
+      p256dh,
+      auth: authKey,
+      userAgent: ua,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: pushSubscriptions.endpoint,
+      set: {
+        societyId: auth.societyId,
+        userId: auth.sub,
+        p256dh,
+        auth: authKey,
+        userAgent: ua,
+        updatedAt: now,
+      },
+    });
+
+  return c.json({ ok: true }, 201);
+});
+
+directoryRoutes.post("/push/unsubscribe", async (c) => {
+  const auth = c.get("auth");
+  const body = await c.req.json<{ endpoint?: string }>();
+  if (!body.endpoint?.trim()) {
+    return c.json({ error: "BAD_REQUEST", message: "endpoint is required" }, 400);
+  }
+  const db = drizzle(c.env.DB);
+  await db
+    .delete(pushSubscriptions)
+    .where(
+      and(
+        eq(pushSubscriptions.societyId, auth.societyId),
+        eq(pushSubscriptions.userId, auth.sub),
+        eq(pushSubscriptions.endpoint, body.endpoint.trim()),
+      ),
+    );
+  return c.json({ ok: true });
+});
+
+directoryRoutes.post("/push/test", async (c) => {
+  const auth = c.get("auth");
+  const result = await sendPushToUsers(c.env, auth.societyId, [auth.sub], {
+    title: "Society Portal Alerts Active",
+    body: "You will now receive lock-screen alerts for bills, receipts, and notices.",
+    url: "/dashboard",
+    tag: "test-push",
+  });
+  return c.json(result);
+});
+
+/* ---------------- SOCIETY SUPPORT INBOX (COMMITTEE -> SUPERADMIN) ---------------- */
+
+directoryRoutes.get("/support", requireRole(...COMMITTEE_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const db = drizzle(c.env.DB);
+  const rows = await db
+    .select({
+      id: supportTickets.id,
+      subject: supportTickets.subject,
+      message: supportTickets.message,
+      priority: supportTickets.priority,
+      status: supportTickets.status,
+      adminReply: supportTickets.adminReply,
+      repliedAt: supportTickets.repliedAt,
+      createdAt: supportTickets.createdAt,
+      senderName: users.name,
+    })
+    .from(supportTickets)
+    .innerJoin(users, eq(supportTickets.userId, users.id))
+    .where(eq(supportTickets.societyId, auth.societyId))
+    .orderBy(desc(supportTickets.createdAt))
+    .limit(50);
+
+  return c.json({ tickets: rows });
+});
+
+directoryRoutes.post("/support", requireRole(...COMMITTEE_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const body = await c.req.json<{
+    subject?: string;
+    message?: string;
+    priority?: "normal" | "urgent";
+  }>();
+
+  const subject = body.subject?.trim();
+  const message = body.message?.trim();
+  if (!subject || !message) {
+    return c.json({ error: "BAD_REQUEST", message: "subject and message are required" }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const id = newId();
+  const now = nowIso();
+  await db.insert(supportTickets).values({
+    id,
+    societyId: auth.societyId,
+    userId: auth.sub,
+    subject,
+    message,
+    priority: body.priority === "urgent" ? "urgent" : "normal",
+    status: "open",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const [created] = await db
+    .select()
+    .from(supportTickets)
+    .where(eq(supportTickets.id, id))
+    .limit(1);
+  return c.json({ ticket: created }, 201);
+});
+
+directoryRoutes.get("/support/:id/messages", requireRole(...COMMITTEE_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const ticketId = c.req.param("id");
+  const db = drizzle(c.env.DB);
+
+  const [ticket] = await db
+    .select()
+    .from(supportTickets)
+    .where(and(eq(supportTickets.societyId, auth.societyId), eq(supportTickets.id, ticketId)))
+    .limit(1);
+
+  if (!ticket) {
+    return c.json({ error: "NOT_FOUND", message: "Ticket not found" }, 404);
+  }
+
+  const messages = await db
+    .select({
+      id: supportMessages.id,
+      senderId: supportMessages.senderId,
+      senderRole: supportMessages.senderRole,
+      senderName: users.name,
+      message: supportMessages.message,
+      createdAt: supportMessages.createdAt,
+    })
+    .from(supportMessages)
+    .innerJoin(users, eq(supportMessages.senderId, users.id))
+    .where(eq(supportMessages.ticketId, ticketId))
+    .orderBy(asc(supportMessages.createdAt));
+
+  return c.json({ ticket, messages });
+});
+
+directoryRoutes.post("/support/:id/messages", requireRole(...COMMITTEE_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const ticketId = c.req.param("id");
+  const body = await c.req.json<{ message?: string }>();
+  const message = body.message?.trim();
+  if (!message) {
+    return c.json({ error: "BAD_REQUEST", message: "message is required" }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const [ticket] = await db
+    .select()
+    .from(supportTickets)
+    .where(and(eq(supportTickets.societyId, auth.societyId), eq(supportTickets.id, ticketId)))
+    .limit(1);
+
+  if (!ticket) {
+    return c.json({ error: "NOT_FOUND", message: "Ticket not found" }, 404);
+  }
+
+  const now = nowIso();
+  const id = newId();
+  await db.batch([
+    db.insert(supportMessages).values({
+      id,
+      ticketId,
+      senderId: auth.sub,
+      senderRole: "society",
+      message,
+      createdAt: now,
+    }),
+    db
+      .update(supportTickets)
+      .set({
+        status: ticket.status === "resolved" ? "open" : ticket.status,
+        updatedAt: now,
+      })
+      .where(eq(supportTickets.id, ticketId)),
+  ]);
+
+  return c.json({ ok: true, id }, 201);
+});
+
+/* ---------------- AUDIT LOG (COMMITTEE VIEW) ---------------- */
+
+directoryRoutes.get("/audit-log", requireRole(...COMMITTEE_ROLES), async (c) => {
+  const auth = c.get("auth");
+  const db = drizzle(c.env.DB);
+  const rows = await db
+    .select({
+      id: auditLog.id,
+      action: auditLog.action,
+      entity: auditLog.entity,
+      entityId: auditLog.entityId,
+      diffJson: auditLog.diffJson,
+      createdAt: auditLog.createdAt,
+      actorName: users.name,
+    })
+    .from(auditLog)
+    .innerJoin(users, eq(auditLog.userId, users.id))
+    .where(eq(auditLog.societyId, auth.societyId))
+    .orderBy(desc(auditLog.createdAt))
+    .limit(100);
+
+  return c.json({ logs: rows });
+});

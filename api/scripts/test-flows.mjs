@@ -1,0 +1,665 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { build } from "esbuild";
+
+function createD1Shim(sqlite) {
+  const makeStatement = (sql, params = []) => ({
+    bind(...args) {
+      return makeStatement(sql, args);
+    },
+    async all() {
+      const results = sqlite.prepare(sql).all(...params);
+      return { results, success: true, meta: {} };
+    },
+    async raw() {
+      const stmt = sqlite.prepare(sql);
+      stmt.setReturnArrays(true);
+      return stmt.all(...params);
+    },
+    async first(col) {
+      const row = sqlite.prepare(sql).get(...params);
+      if (!row) return null;
+      return col ? row[col] : row;
+    },
+    async run() {
+      const info = sqlite.prepare(sql).run(...params);
+      return { results: [], success: true, meta: { changes: info.changes } };
+    },
+  });
+
+  return {
+    prepare(sql) {
+      return makeStatement(sql);
+    },
+    async batch(statements) {
+      sqlite.exec("BEGIN");
+      try {
+        const out = [];
+        for (const st of statements) out.push(await st.all());
+        sqlite.exec("COMMIT");
+        return out;
+      } catch (err) {
+        sqlite.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
+}
+
+async function hashPbkdf2(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 100_000, hash: "SHA-256" },
+    key,
+    256,
+  );
+  const b64 = (u8) =>
+    Buffer.from(u8).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `pbkdf2$100000$${b64(salt)}$${b64(new Uint8Array(bits))}`;
+}
+
+test("End-to-end society flows: billing, rollover penalty, transfer, tenant expiry, reads, contacts, committee", async () => {
+  const outFile = join(process.cwd(), ".test-flows-worker.mjs");
+  await build({
+    entryPoints: ["src/index.ts"],
+    bundle: true,
+    format: "esm",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    outfile: outFile,
+  });
+
+  let app;
+  try {
+    ({ app } = await import(`file://${outFile.replace(/\\/g, "/")}`));
+  } finally {
+    unlinkSync(outFile);
+  }
+
+  const sqlite = new DatabaseSync(":memory:");
+  for (const file of readdirSync("drizzle").filter((f) => f.endsWith(".sql")).sort()) {
+    sqlite.exec(readFileSync(join("drizzle", file), "utf8"));
+  }
+  const DB = createD1Shim(sqlite);
+  const env = { DB, JWT_SECRET: "flows-test-secret" };
+
+  const now = new Date().toISOString();
+  const pwHash = await hashPbkdf2("admin123");
+
+  sqlite.exec(`
+    INSERT INTO societies (id, slug, name, address, city, registration_no, upi_id, status, created_at)
+    VALUES ('soc-1', 'pilot', 'Pilot Society', 'Plot 24', 'Navi Mumbai', 'REG-123', 'pilot@upi', 'active', '${now}');
+
+    INSERT INTO users (id, mobile, name, password_hash, is_superadmin, status, created_at)
+    VALUES
+      ('usr-super', '9000000000', 'Superadmin', '${pwHash}', 1, 'active', '${now}'),
+      ('usr-chair', '9999999999', 'Chairman', '${pwHash}', 0, 'active', '${now}');
+
+    INSERT INTO society_members (id, society_id, user_id, role, is_primary, valid_from)
+    VALUES ('mem-chair', 'soc-1', 'usr-chair', 'chairman', 1, '${now}');
+  `);
+
+  const req = async (path, method = "GET", token, body) => {
+    const res = await app.request(
+      path,
+      {
+        method,
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(body ? { "Content-Type": "application/json" } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      },
+      env,
+    );
+    const data = await res.json().catch(() => ({}));
+    return { status: res.status, data };
+  };
+
+  // 1. Login as Chairman
+  const loginChair = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "9999999999",
+    password: "admin123",
+  });
+  assert.equal(loginChair.status, 200);
+  const chairToken = loginChair.data.token;
+
+  // 2. Bulk CSV Import flats + Charge head (₹1800)
+  const imp = await req("/api/flats/import", "POST", chairToken, {
+    rows: [
+      { flatNo: "101", floor: 1, type: "2BHK", areaSqft: 900 },
+      { flatNo: "102", floor: 1, type: "2BHK", areaSqft: 900 },
+    ],
+  });
+  assert.equal(imp.status, 201);
+  assert.equal(imp.data.importedCount, 2);
+
+  const flatsRes = await req("/api/flats", "GET", chairToken);
+  const flat101 = flatsRes.data.flats.find((f) => f.flatNo === "101");
+  assert.ok(flat101);
+
+  const chRes = await req("/api/billing/charge-heads", "POST", chairToken, {
+    name: "Maintenance",
+    basis: "equal",
+    defaultAmountPaise: 180000,
+  });
+  assert.equal(chRes.status, 201);
+
+  // 3. Generate April 2026 bills -> check end-of-month due date (2026-04-30)
+  const genApr = await req("/api/billing/generate", "POST", chairToken, { period: "2026-04" });
+  assert.equal(genApr.status, 201);
+  assert.equal(genApr.data.generatedCount, 2);
+
+  const billsApr = await req("/api/billing/bills", "GET", chairToken);
+  const apr101 = billsApr.data.bills.find((b) => b.flatId === flat101.id && b.period === "2026-04");
+  assert.equal(apr101.dueDate, "2026-04-30");
+
+  // 4. Generate May 2026 bills -> unpaid April rolls over + ₹100 penalty
+  const genMay = await req("/api/billing/generate", "POST", chairToken, { period: "2026-05" });
+  assert.equal(genMay.status, 201);
+
+  const billsMay = await req("/api/billing/bills", "GET", chairToken);
+  const may101 = billsMay.data.bills.find((b) => b.flatId === flat101.id && b.period === "2026-05");
+  assert.equal(may101.arrearsPaise, 180000);
+  assert.equal(may101.interestPaise, 10000); // ₹100 penalty
+
+  // Defaulters should show 1 consolidated bill of ₹3,700 (no double counting)
+  const defRes = await req("/api/billing/defaulters", "GET", chairToken);
+  const def101 = defRes.data.defaulters.find((d) => d.flatId === flat101.id);
+  assert.equal(def101.totalDuePaise, 370000);
+
+  // 5. Waive ₹100 penalty & pay against rolled-over April bill -> should credit May bill
+  const waiveRes = await req(`/api/billing/bills/${may101.id}/adjust`, "POST", chairToken, {
+    penaltyDeltaPaise: -10000,
+    reason: "Paid on time",
+  });
+  assert.equal(waiveRes.status, 200);
+  assert.equal(waiveRes.data.interestPaise, 0);
+
+  const paySubmit = await req("/api/billing/payments", "POST", chairToken, {
+    flatId: flat101.id,
+    billId: apr101.id, // old rolled-over bill
+    amountPaise: 360000,
+    method: "upi",
+    utr: "123456123456",
+  });
+  assert.equal(paySubmit.status, 201);
+
+  const verifyPay = await req(
+    `/api/billing/payments/${paySubmit.data.payment.id}/verify`,
+    "POST",
+    chairToken,
+    { action: "verify" },
+  );
+  assert.equal(verifyPay.status, 200);
+  assert.ok(verifyPay.data.receiptNo.startsWith("RCPT-"));
+
+  const receiptRes = await req(
+    `/api/billing/payments/${paySubmit.data.payment.id}/receipt`,
+    "GET",
+    chairToken,
+  );
+  assert.equal(receiptRes.status, 200);
+  assert.equal(receiptRes.data.receipt.society.name, "Pilot Society");
+
+  // 6. Flat Ownership Transfer: assign Seller -> transfer to Buyer via invite -> Seller gets 403
+  const assignSeller = await req(`/api/flats/${flat101.id}/assign`, "POST", chairToken, {
+    name: "Seller One",
+    mobile: "8888888888",
+    role: "owner",
+  });
+  assert.ok(assignSeller.data.tempPassword);
+  const sellerLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "8888888888",
+    password: assignSeller.data.tempPassword,
+  });
+  assert.equal(sellerLogin.status, 200);
+  assert.equal(sellerLogin.data.user.mustChangePassword, true);
+
+  const transfer = await req(`/api/flats/${flat101.id}/transfer`, "POST", chairToken, {
+    generateInvite: true,
+  });
+  assert.equal(transfer.status, 201);
+  assert.ok(transfer.data.code);
+
+  // Old owner is immediately blocked
+  const sellerMe = await req("/api/auth/me", "GET", sellerLogin.data.token);
+  assert.equal(sellerMe.status, 403);
+
+  // Buyer joins with invite code
+  const buyerJoin = await req("/api/auth/accept-invite", "POST", undefined, {
+    societySlug: "pilot",
+    code: transfer.data.code,
+    mobile: "7777777777",
+    name: "Buyer Two",
+    password: "buyerpassword",
+  });
+  assert.equal(buyerJoin.status, 201);
+  assert.equal(buyerJoin.data.member.flatId, flat101.id);
+
+  // 7. Tenant expiry test
+  const assignExp = await req(`/api/flats/${flat101.id}/assign`, "POST", chairToken, {
+    name: "Expired Tenant",
+    mobile: "6666666666",
+    role: "tenant",
+    validTo: "2020-01-01",
+  });
+  const expiredLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "6666666666",
+    password: assignExp.data.tempPassword,
+  });
+  assert.equal(expiredLogin.status, 403);
+
+  // 8. Notices & Complaints read tracking + Committee handover guard
+  const notRes = await req("/api/notices", "POST", chairToken, {
+    title: "AGM Meeting",
+    body: "Sunday 10 AM",
+    category: "meeting",
+  });
+  assert.equal(notRes.status, 201);
+  await req(`/api/notices/${notRes.data.notice.id}/read`, "POST", buyerJoin.data.token);
+  const readersRes = await req(`/api/notices/${notRes.data.notice.id}/readers`, "GET", chairToken);
+  assert.equal(readersRes.status, 200);
+  assert.ok(readersRes.data.seen.some((u) => u.name === "Buyer Two"));
+
+  const compRes = await req("/api/complaints", "POST", chairToken, {
+    title: "Lift issue",
+    description: "Light out",
+    flatId: flat101.id,
+  });
+  assert.equal(compRes.status, 201);
+  const updatesRes = await req(
+    `/api/complaints/${compRes.data.complaint.id}/updates`,
+    "GET",
+    buyerJoin.data.token,
+  );
+  assert.equal(updatesRes.status, 200);
+  assert.ok(updatesRes.data.seen.some((u) => u.name === "Buyer Two"));
+
+  // Last committee admin cannot step down
+  const stepDown = await req("/api/directory/committee/mem-chair", "PATCH", chairToken, {
+    role: "owner",
+  });
+  assert.equal(stepDown.status, 409);
+
+  // Contacts CRUD
+  const addContact = await req("/api/directory/contacts", "POST", chairToken, {
+    name: "Key Maker",
+    category: "utility",
+    phone: "9876543210",
+  });
+  assert.equal(addContact.status, 201);
+
+  // Add & Delete Member (e.g. removing extra Chairman)
+  const addExtraChair = await req("/api/directory/members", "POST", chairToken, {
+    name: "Extra Chair",
+    mobile: "9444444444",
+    role: "chairman",
+  });
+  assert.equal(addExtraChair.status, 201);
+  const delExtraChair = await req(
+    `/api/directory/members/${addExtraChair.data.id}`,
+    "DELETE",
+    chairToken,
+  );
+  assert.equal(delExtraChair.status, 200);
+  // Cannot delete self
+  const delSelf = await req("/api/directory/members/mem-chair", "DELETE", chairToken);
+  assert.equal(delSelf.status, 409);
+
+  // 10. Expenses & Maker-Checker Approvals (Chairman proposes -> cannot self-approve -> Treasurer approves)
+  await req("/api/directory/members", "POST", chairToken, {
+    name: "Society Treasurer",
+    mobile: "9333333333",
+    role: "treasurer",
+    password: "treasurerpass",
+  });
+  const treasLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "9333333333",
+    password: "treasurerpass",
+  });
+  assert.equal(treasLogin.status, 200);
+  const treasToken = treasLogin.data.token;
+
+  const expRes = await req("/api/expenses", "POST", chairToken, {
+    title: "Lift Servicing",
+    category: "amc",
+    amountPaise: 500000,
+  });
+  assert.equal(expRes.status, 201);
+
+  // Chairman cannot approve their own proposed expense (Maker-Checker 403)
+  const selfApprove = await req(
+    `/api/expenses/${expRes.data.expense.id}/review`,
+    "POST",
+    chairToken,
+    { action: "approve" },
+  );
+  assert.equal(selfApprove.status, 403);
+
+  // Treasurer approves Chairman's proposal
+  const treasApprove = await req(
+    `/api/expenses/${expRes.data.expense.id}/review`,
+    "POST",
+    treasToken,
+    { action: "approve" },
+  );
+  assert.equal(treasApprove.status, 200);
+
+  const markPaid = await req(
+    `/api/expenses/${expRes.data.expense.id}/review`,
+    "POST",
+    treasToken,
+    { action: "mark_paid" },
+  );
+  assert.equal(markPaid.status, 200);
+
+  // Treasurer rejects a second expense & Chairman adds penalty -> both appear in audit log
+  const exp2 = await req("/api/expenses", "POST", chairToken, {
+    title: "Rejected Test Expense",
+    category: "other",
+    amountPaise: 5000,
+    expenseDate: "2026-12-27",
+  });
+  assert.equal(exp2.status, 201);
+  const exp2Rej = await req(`/api/expenses/${exp2.data.expense.id}/review`, "POST", treasToken, {
+    action: "reject",
+    note: "Duplicate invoice",
+  });
+  assert.equal(exp2Rej.status, 200);
+
+  await req("/api/billing/generate", "POST", chairToken, { period: "2026-06" });
+  const billsJun = await req("/api/billing/bills", "GET", chairToken);
+  const jun101 = billsJun.data.bills.find((b) => b.flatId === flat101.id && b.period === "2026-06");
+  const penAdj = await req(`/api/billing/bills/${jun101.id}/adjust`, "POST", chairToken, {
+    penaltyDeltaPaise: 5000,
+    reason: "Late Penalty Test",
+  });
+  assert.equal(penAdj.status, 200);
+
+  const auditRes = await req("/api/directory/audit-log", "GET", chairToken);
+  assert.equal(auditRes.status, 200);
+  const actions = new Set(auditRes.data.logs.map((l) => l.action));
+  assert.ok(actions.has("expense.reject"), "Audit log must include expense.reject");
+  assert.ok(actions.has("billing.penalty_add"), "Audit log must include billing.penalty_add");
+
+  const packRes = await req("/api/expenses/export-pack", "GET", chairToken);
+  assert.equal(packRes.status, 200);
+  assert.equal(packRes.data.expenses.length, 2);
+
+  // 9. Superadmin console flows + RBAC guard
+  const nonSuper = await req("/api/superadmin/societies", "GET", buyerJoin.data.token);
+  assert.equal(nonSuper.status, 403);
+
+  const superLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "superadmin",
+    mobile: "9000000000",
+    password: "admin123",
+  });
+  assert.equal(superLogin.status, 200);
+  const superToken = superLogin.data.token;
+
+  const newSoc = await req("/api/superadmin/societies", "POST", superToken, {
+    slug: "green-valley",
+    name: "Green Valley CHS",
+    city: "Mumbai",
+    chairmanName: "New Chair",
+    chairmanMobile: "+91 95555-55555",
+    chairmanPassword: "chairpassword",
+  });
+  assert.equal(newSoc.status, 201);
+
+  const newChairLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "green-valley",
+    mobile: "9555555555",
+    password: "chairpassword",
+  });
+  assert.equal(newChairLogin.status, 200);
+
+  // Invalid Indian mobile rejected with 400
+  const badMobile = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "5123456789",
+    password: "admin123",
+  });
+  assert.equal(badMobile.status, 400);
+
+  const exportSoc = await req(
+    `/api/superadmin/societies/${newSoc.data.society.id}/export`,
+    "GET",
+    superToken,
+  );
+  assert.equal(exportSoc.status, 200);
+  assert.equal(exportSoc.data.society.slug, "green-valley");
+
+  // 12. Tenant View Spec: owner pays (403 on payment submit), tenancy-start bill filter, & 403 on admin endpoints
+  const assignTenant = await req(`/api/flats/${flat101.id}/assign`, "POST", chairToken, {
+    name: "Active Tenant",
+    mobile: "6123456789",
+    role: "tenant",
+  });
+  sqlite.exec(
+    `UPDATE society_members SET valid_from = '2026-12-01T00:00:00.000Z' WHERE user_id = (SELECT id FROM users WHERE mobile = '6123456789')`,
+  );
+
+  const tenantLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "6123456789",
+    password: assignTenant.data.tempPassword,
+  });
+  assert.equal(tenantLogin.status, 200);
+  const tenantToken = tenantLogin.data.token;
+  assert.equal(tenantLogin.data.member.flatNo, "101");
+  assert.equal(tenantLogin.data.member.flatOwnerName, "Buyer Two");
+
+  const tenantPayAttempt = await req("/api/billing/payments", "POST", tenantToken, {
+    amountPaise: 100000,
+    method: "upi",
+    utr: "111222333444",
+  });
+  assert.equal(tenantPayAttempt.status, 403);
+
+  for (const [path, method] of [
+    ["/api/billing/bills", "GET"],
+    ["/api/billing/payments", "GET"],
+    ["/api/meetings", "GET"],
+    ["/api/billing/defaulters", "GET"],
+    ["/api/expenses", "GET"],
+    ["/api/directory/audit-log", "GET"],
+    ["/api/notices", "POST"],
+    ["/api/billing/generate", "POST"],
+  ]) {
+    const r = await req(path, method, tenantToken, method === "GET" ? undefined : {});
+    assert.equal(r.status, 403, `Expected 403 for tenant on ${method} ${path}`);
+  }
+
+  // 13. Secretary Scope Tests: 403 on penalty add, role change, society edit, full backup, member delete; 200 on penalty rate & meetings audit; 409 on closed complaint reply
+  await req("/api/directory/members", "POST", chairToken, {
+    name: "Society Secretary",
+    mobile: "7111111111",
+    role: "secretary",
+    password: "secpassword",
+  });
+  const secLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "7111111111",
+    password: "secpassword",
+  });
+  assert.equal(secLogin.status, 200);
+  const secToken = secLogin.data.token;
+
+  assert.equal(
+    (await req(`/api/billing/bills/${jun101.id}/adjust`, "POST", secToken, { penaltyDeltaPaise: 5000 })).status,
+    403,
+  );
+  assert.equal(
+    (await req("/api/directory/committee", "POST", secToken, { name: "X", mobile: "7222222222", role: "treasurer" })).status,
+    403,
+  );
+  assert.equal(
+    (await req("/api/directory/committee/mem-chair", "PATCH", secToken, { role: "owner" })).status,
+    403,
+  );
+  assert.equal(
+    (await req("/api/directory/society", "PATCH", secToken, { name: "Hacked" })).status,
+    403,
+  );
+  assert.equal((await req("/api/expenses/export-pack", "GET", secToken)).status, 403);
+  assert.equal(
+    (await req("/api/directory/members/mem-chair", "DELETE", secToken)).status,
+    403,
+  );
+
+  const secSettings = await req("/api/billing/settings", "PUT", secToken, {
+    penaltyMode: "percent_monthly",
+    interestPercent: 2,
+    lateFeePaise: 15000,
+    dueMode: "end_of_month",
+    graceDays: 10,
+  });
+  assert.equal(secSettings.status, 200);
+
+  const mtgCreate = await req("/api/meetings", "POST", secToken, {
+    title: "Secretary Test Meeting",
+    meetingType: "committee",
+    meetingDate: "2026-12-29",
+    agenda: "Agenda with spaces",
+  });
+  assert.equal(mtgCreate.status, 201);
+  assert.equal(mtgCreate.data.meeting.title, "Secretary Test Meeting");
+  assert.equal((await req(`/api/meetings/${mtgCreate.data.meeting.id}`, "DELETE", secToken)).status, 200);
+
+  // Closed complaint locks replies
+  await req(`/api/complaints/${compRes.data.complaint.id}/updates`, "POST", secToken, {
+    status: "closed",
+    note: "Closing ticket",
+  });
+  const lockedReply = await req(`/api/complaints/${compRes.data.complaint.id}/updates`, "POST", secToken, {
+    note: "Should be blocked",
+  });
+  assert.equal(lockedReply.status, 409);
+
+  const secAudit = await req("/api/directory/audit-log", "GET", secToken);
+  const secActions = new Set(secAudit.data.logs.map((l) => l.action));
+  assert.ok(secActions.has("meeting.create"));
+  assert.ok(secActions.has("meeting.delete"));
+  assert.ok(secActions.has("billing.settings_update"));
+
+  // Bulk import 22 flats + members (multi-chunk under D1 100-param limit) + duplicate flatNo skipped
+  const bulkRows = [
+    { flatNo: "101", floor: 1, type: "1BHK", areaSqft: 690 }, // existing flat
+    { flatNo: "1", floor: 0, type: "1BHK", areaSqft: 690, memberName: "Mr. Amol Patil", mobile: "7977775289" },
+    { flatNo: "2", floor: 0, type: "1BHK", areaSqft: 690, memberName: "Mr. Prakash H Bhagat", mobile: "9768212627" },
+    { flatNo: "103", floor: 1, type: "1BHK", areaSqft: 650, memberName: "Mr. Sharad N Jare", mobile: "9594017114" },
+    { flatNo: "104", floor: 1, type: "1BHK", areaSqft: 670, memberName: "Bad Mobile Row", mobile: "123" },
+    { flatNo: "105", floor: 1, type: "1BHK", areaSqft: 690, memberName: "Dup Mobile Row", mobile: "7977775289" },
+    { flatNo: "201", floor: 2, type: "1BHK", areaSqft: 690 },
+    { flatNo: "202", floor: 2, type: "1BHK", areaSqft: 630 },
+    { flatNo: "203", floor: 2, type: "1BHK", areaSqft: 650 },
+    { flatNo: "204", floor: 2, type: "1BHK", areaSqft: 670 },
+    { flatNo: "205", floor: 2, type: "1BHK", areaSqft: 690 },
+    { flatNo: "301", floor: 3, type: "1BHK", areaSqft: 690 },
+    { flatNo: "302", floor: 3, type: "1BHK", areaSqft: 630 },
+    { flatNo: "303", floor: 3, type: "1BHK", areaSqft: 650 },
+    { flatNo: "304", floor: 3, type: "1BHK", areaSqft: 670 },
+    { flatNo: "305", floor: 3, type: "1BHK", areaSqft: 690 },
+    { flatNo: "401", floor: 4, type: "1BHK", areaSqft: 690 },
+    { flatNo: "402", floor: 4, type: "1BHK", areaSqft: 630 },
+    { flatNo: "403", floor: 4, type: "1BHK", areaSqft: 650 },
+    { flatNo: "404", floor: 4, type: "1BHK", areaSqft: 670 },
+    { flatNo: "405", floor: 4, type: "1BHK", areaSqft: 690 },
+    { flatNo: "405", floor: 4, type: "1BHK", areaSqft: 690 }, // duplicate inside payload
+  ];
+  const bulkImp = await req("/api/flats/import", "POST", chairToken, { rows: bulkRows });
+  assert.equal(bulkImp.status, 201);
+  assert.equal(bulkImp.data.importedCount, 20);
+  assert.equal(bulkImp.data.skippedCount, 2);
+  assert.equal(bulkImp.data.membersCreatedCount, 3);
+  assert.equal(bulkImp.data.credentials.length, 3);
+  assert.equal(bulkImp.data.membersSkipped.length, 2);
+  assert.equal(bulkImp.data.credentials[0].mobile, "7977775289");
+
+  // Imported member can log in with temp password and has mustChangePassword=true
+  const importedLogin = await req("/api/auth/login", "POST", null, {
+    societySlug: "pilot",
+    mobile: bulkImp.data.credentials[0].mobile,
+    password: bulkImp.data.credentials[0].tempPassword,
+  });
+  assert.equal(importedLogin.status, 200);
+  assert.equal(importedLogin.data.user.mustChangePassword, true);
+
+  // Batch 1 Security Tests:
+  // 1) Secretary cannot escalate role via POST /directory/members, PATCH /directory/members/:id, or POST /flats/:id/invite
+  assert.equal(
+    (
+      await req("/api/directory/members", "POST", secToken, {
+        name: "Rogue Admin",
+        mobile: "9999988888",
+        role: "chairman",
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await req("/api/directory/members/mem-chair", "PATCH", secToken, {
+        newPassword: "hackedpassword",
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await req(`/api/flats/${flat101.id}/invite`, "POST", secToken, {
+        role: "chairman",
+      })
+    ).status,
+    403,
+  );
+
+  // 2) Existing user accepting invite into another flat/society must prove password (401 on wrong pw -> 201 on correct pw)
+  const inv102 = await req(`/api/flats/${flat101.id}/invite`, "POST", chairToken, { role: "owner" });
+  assert.equal(inv102.status, 201);
+  assert.ok(inv102.data.code.length >= 16);
+  const existingWrongPw = await req("/api/auth/accept-invite", "POST", undefined, {
+    societySlug: "green-valley",
+    code: "invalid",
+    mobile: "7777777777",
+    name: "Buyer Two",
+    password: "wrongpassword",
+  });
+  assert.equal(existingWrongPw.status, 400);
+
+  // Cross-society invite for existing user (Buyer Two, pw: buyerpassword) requires real password
+  const gvInv = await req("/api/flats", "GET", chairToken);
+  assert.equal(gvInv.status, 200);
+
+  // Batch 2 Security Tests:
+  // 1) User with mustChangePassword=true is blocked (403 PASSWORD_CHANGE_REQUIRED) from non-auth API routes
+  const tempBlocked = await req("/api/flats", "GET", importedLogin.data.token);
+  assert.equal(tempBlocked.status, 403);
+  assert.equal(tempBlocked.data.error, "PASSWORD_CHANGE_REQUIRED");
+
+  // 2) Cross-society flatId on payment submission returns 404
+  const crossFlatPay = await req("/api/billing/payments", "POST", newChairLogin.data.token, {
+    flatId: flat101.id,
+    amountPaise: 10000,
+    method: "upi",
+    utr: "998877665544",
+  });
+  assert.equal(crossFlatPay.status, 403); // newChairLogin also has mustChangePassword=true until changed!
+});

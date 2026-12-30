@@ -1,0 +1,523 @@
+import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import type { DrizzleD1Database } from "drizzle-orm/d1";
+import {
+  bills,
+  billItems,
+  chargeHeads,
+  flats,
+  monthClosings,
+  paymentAllocations,
+  payments,
+  slipCounters,
+  societies,
+} from "../db/schema";
+import { writeAuditLog } from "./audit";
+import { newId, nowIso } from "./ids";
+
+export interface PenaltySettings {
+  penaltyMode: "none" | "fixed_monthly" | "percent_monthly";
+  lateFeePaise: number;
+  interestPercent: number;
+  dueMode: "end_of_month" | "fixed_day";
+  graceDays: number;
+  autoBillingEnabled: boolean;
+}
+
+export function getLastDayOfMonth(period: string): string {
+  const [y, m] = period.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${period}-${String(lastDay).padStart(2, "0")}`;
+}
+
+export function getIstToday(): string {
+  return new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+export async function isPeriodClosed(
+  db: DrizzleD1Database,
+  societyId: string,
+  period: string,
+): Promise<boolean> {
+  const [closed] = await db
+    .select({ id: monthClosings.id })
+    .from(monthClosings)
+    .where(
+      and(
+        eq(monthClosings.societyId, societyId),
+        eq(monthClosings.period, period),
+        eq(monthClosings.status, "approved"),
+      ),
+    )
+    .limit(1);
+  return Boolean(closed);
+}
+
+export function parseSocietySettings(settingsJson: string | null | undefined): PenaltySettings {
+  try {
+    const parsed = JSON.parse(settingsJson || "{}") as Partial<PenaltySettings>;
+    return {
+      penaltyMode:
+        parsed.penaltyMode === "none" ||
+        parsed.penaltyMode === "fixed_monthly" ||
+        parsed.penaltyMode === "percent_monthly"
+          ? parsed.penaltyMode
+          : "fixed_monthly",
+      lateFeePaise:
+        typeof parsed.lateFeePaise === "number" && parsed.lateFeePaise >= 0
+          ? Math.round(parsed.lateFeePaise)
+          : 10000, // default ₹100
+      interestPercent:
+        typeof parsed.interestPercent === "number" && parsed.interestPercent >= 0
+          ? parsed.interestPercent
+          : 1.5,
+      dueMode: parsed.dueMode === "fixed_day" ? "fixed_day" : "end_of_month",
+      graceDays:
+        typeof parsed.graceDays === "number" && parsed.graceDays >= 0
+          ? Math.round(parsed.graceDays)
+          : 10,
+      autoBillingEnabled: Boolean(parsed.autoBillingEnabled),
+    };
+  } catch {
+    return {
+      penaltyMode: "fixed_monthly",
+      lateFeePaise: 10000,
+      interestPercent: 1.5,
+      dueMode: "end_of_month",
+      graceDays: 10,
+      autoBillingEnabled: false,
+    };
+  }
+}
+
+export async function generateBillsForSociety(
+  db: DrizzleD1Database,
+  societyId: string,
+  period: string,
+  createdBy: string,
+  dueDate?: string,
+): Promise<{ generatedCount: number; reason?: string }> {
+  const [society] = await db
+    .select({ settingsJson: societies.settingsJson })
+    .from(societies)
+    .where(eq(societies.id, societyId))
+    .limit(1);
+
+  const settings = parseSocietySettings(society?.settingsJson);
+
+  const heads = await db
+    .select()
+    .from(chargeHeads)
+    .where(and(eq(chargeHeads.societyId, societyId), eq(chargeHeads.active, true)));
+
+  if (heads.length === 0) {
+    return { generatedCount: 0, reason: "NO_ACTIVE_CHARGE_HEADS" };
+  }
+
+  const societyFlats = await db
+    .select()
+    .from(flats)
+    .where(and(eq(flats.societyId, societyId), isNull(flats.deletedAt)));
+
+  const existingBills = await db
+    .select({ flatId: bills.flatId })
+    .from(bills)
+    .where(and(eq(bills.societyId, societyId), eq(bills.period, period)));
+  const alreadyBilled = new Set(existingBills.map((b) => b.flatId));
+
+  // Fetch open prior bills to carry forward arrears + apply late penalty
+  const openPriorBills = await db
+    .select()
+    .from(bills)
+    .where(
+      and(
+        eq(bills.societyId, societyId),
+        inArray(bills.status, ["issued", "part_paid", "overdue"]),
+      ),
+    );
+
+  const priorByFlat = new Map<string, typeof openPriorBills>();
+  for (const b of openPriorBills) {
+    if (b.period >= period) continue;
+    const list = priorByFlat.get(b.flatId) ?? [];
+    list.push(b);
+    priorByFlat.set(b.flatId, list);
+  }
+
+  const now = nowIso();
+  const resolvedDueDate =
+    dueDate ??
+    (settings.dueMode === "end_of_month"
+      ? getLastDayOfMonth(period)
+      : `${period}-${String(Math.min(28, Math.max(1, settings.graceDays))).padStart(2, "0")}`);
+  const statements: BatchItem<"sqlite">[] = [];
+  let generatedCount = 0;
+
+  for (const flat of societyFlats) {
+    if (alreadyBilled.has(flat.id)) continue;
+
+    let totalPaise = 0;
+    const billId = newId();
+    const itemsToInsert: Array<{
+      id: string;
+      societyId: string;
+      billId: string;
+      chargeHeadId: string | null;
+      description: string;
+      amountPaise: number;
+    }> = [];
+
+    for (const head of heads) {
+      const amountPaise =
+        head.basis === "per_sqft"
+          ? head.defaultAmountPaise * Math.max(0, flat.areaSqft)
+          : head.defaultAmountPaise;
+      totalPaise += amountPaise;
+      itemsToInsert.push({
+        id: newId(),
+        societyId,
+        billId,
+        chargeHeadId: head.id,
+        description: head.name,
+        amountPaise,
+      });
+    }
+
+    // Carry forward arrears & compute late penalty (skip if prior overdue bill already penalized)
+    const priorList = priorByFlat.get(flat.id) ?? [];
+    let arrearsPaise = 0;
+    let needsRolloverPenalty = false;
+    for (const pb of priorList) {
+      const rem = Math.max(
+        0,
+        pb.totalPaise + pb.arrearsPaise + pb.interestPaise - pb.paidPaise,
+      );
+      arrearsPaise += rem;
+      if (rem > 0 && !pb.penaltyAppliedAt) {
+        needsRolloverPenalty = true;
+      }
+    }
+
+    let interestPaise = 0;
+    if (arrearsPaise > 0 && needsRolloverPenalty) {
+      if (settings.penaltyMode === "fixed_monthly") {
+        interestPaise = settings.lateFeePaise;
+      } else if (settings.penaltyMode === "percent_monthly") {
+        interestPaise = Math.round(arrearsPaise * (settings.interestPercent / 100));
+      }
+    }
+
+    if (arrearsPaise > 0) {
+      itemsToInsert.push({
+        id: newId(),
+        societyId,
+        billId,
+        chargeHeadId: null,
+        description: "Previous Arrears",
+        amountPaise: arrearsPaise,
+      });
+    }
+    if (interestPaise > 0) {
+      itemsToInsert.push({
+        id: newId(),
+        societyId,
+        billId,
+        chargeHeadId: null,
+        description: "Late Payment Penalty",
+        amountPaise: interestPaise,
+      });
+    }
+
+    const grandTotal = totalPaise + arrearsPaise + interestPaise;
+    const advanceAvail = Math.max(0, Number(flat.advancePaise ?? 0));
+    const advanceApplied = Math.min(advanceAvail, grandTotal);
+    const initialStatus =
+      grandTotal === 0 || advanceApplied >= grandTotal
+        ? "paid"
+        : advanceApplied > 0
+          ? "part_paid"
+          : "issued";
+
+    statements.push(
+      db.insert(bills).values({
+        id: billId,
+        societyId,
+        flatId: flat.id,
+        period,
+        billNo: `${period}-${flat.flatNo}`,
+        totalPaise,
+        arrearsPaise,
+        interestPaise,
+        paidPaise: advanceApplied,
+        advanceAppliedPaise: advanceApplied,
+        dueDate: resolvedDueDate,
+        status: initialStatus,
+        createdBy,
+        createdAt: now,
+      }),
+    );
+
+    if (advanceApplied > 0) {
+      statements.push(
+        db
+          .update(flats)
+          .set({ advancePaise: advanceAvail - advanceApplied })
+          .where(eq(flats.id, flat.id)),
+      );
+    }
+
+    if (itemsToInsert.length > 0) {
+      statements.push(db.insert(billItems).values(itemsToInsert));
+    }
+
+    // Mark prior open bills as rolled_over so they are never double-counted
+    for (const pb of priorList) {
+      statements.push(
+        db.update(bills).set({ status: "rolled_over" }).where(eq(bills.id, pb.id)),
+      );
+    }
+
+    generatedCount++;
+  }
+
+  if (statements.length > 0) {
+    await db.batch([statements[0], ...statements.slice(1)]);
+  }
+
+  return { generatedCount };
+}
+
+/**
+ * Atomically issues a receipt number and allocates a verified payment
+ * across the flat's open bills oldest-first, storing any leftover as advance_paise.
+ */
+export async function verifyAndAllocatePayment(
+  db: DrizzleD1Database,
+  opts: {
+    societyId: string;
+    paymentId: string;
+    flatId: string;
+    amountPaise: number;
+    verifiedBy: string;
+    note?: string | null;
+  },
+): Promise<{ receiptNo: string; allocatedPaise: number; advanceAddedPaise: number }> {
+  const now = nowIso();
+  const year = new Date().getUTCFullYear();
+
+  // Atomically claim the submitted payment so concurrent verify/reconciliation calls cannot double-issue a receipt
+  const [claimed] = await db
+    .update(payments)
+    .set({
+      status: "verified",
+      verifiedBy: opts.verifiedBy,
+      verifiedAt: now,
+      ...(opts.note !== undefined ? { note: opts.note } : {}),
+    })
+    .where(and(eq(payments.id, opts.paymentId), eq(payments.status, "submitted")))
+    .returning({ id: payments.id });
+
+  if (!claimed) {
+    throw Object.assign(new Error("Payment already processed"), { status: 409 });
+  }
+
+  await db
+    .insert(slipCounters)
+    .values({ societyId: opts.societyId, year, lastSeq: 0 })
+    .onConflictDoNothing();
+
+  const [counter] = await db
+    .update(slipCounters)
+    .set({ lastSeq: sql`${slipCounters.lastSeq} + 1` })
+    .where(and(eq(slipCounters.societyId, opts.societyId), eq(slipCounters.year, year)))
+    .returning({ lastSeq: slipCounters.lastSeq });
+
+  const receiptNo = `RCPT-${year}-${String(counter.lastSeq).padStart(5, "0")}`;
+
+  const ops: BatchItem<"sqlite">[] = [
+    db.update(payments).set({ receiptNo }).where(eq(payments.id, opts.paymentId)),
+  ];
+
+  const closedRows = await db
+    .select({ period: monthClosings.period })
+    .from(monthClosings)
+    .where(and(eq(monthClosings.societyId, opts.societyId), eq(monthClosings.status, "approved")));
+  const closedPeriods = new Set(closedRows.map((r) => r.period));
+
+  const openBills = (
+    await db
+      .select()
+      .from(bills)
+      .where(
+        and(
+          eq(bills.societyId, opts.societyId),
+          eq(bills.flatId, opts.flatId),
+          inArray(bills.status, ["issued", "part_paid", "overdue"]),
+        ),
+      )
+      .orderBy(asc(bills.period))
+  ).filter((b) => !closedPeriods.has(b.period));
+
+  let remaining = opts.amountPaise;
+  let allocatedPaise = 0;
+
+  for (const bill of openBills) {
+    if (remaining <= 0) break;
+    const dueTotal = bill.totalPaise + bill.arrearsPaise + bill.interestPaise;
+    const unpaid = Math.max(0, dueTotal - bill.paidPaise);
+    if (unpaid <= 0) continue;
+
+    const alloc = Math.min(remaining, unpaid);
+    const newPaid = bill.paidPaise + alloc;
+    const newStatus = newPaid >= dueTotal ? "paid" : "part_paid";
+
+    ops.push(
+      db.insert(paymentAllocations).values({
+        id: newId(),
+        societyId: opts.societyId,
+        paymentId: opts.paymentId,
+        billId: bill.id,
+        amountPaise: alloc,
+      }),
+      db
+        .update(bills)
+        .set({ paidPaise: newPaid, status: newStatus })
+        .where(eq(bills.id, bill.id)),
+    );
+
+    remaining -= alloc;
+    allocatedPaise += alloc;
+  }
+
+  if (remaining > 0) {
+    ops.push(
+      db
+        .update(flats)
+        .set({ advancePaise: sql`${flats.advancePaise} + ${remaining}` })
+        .where(eq(flats.id, opts.flatId)),
+    );
+  }
+
+  await db.batch([ops[0], ...ops.slice(1)]);
+  return { receiptNo, allocatedPaise, advanceAddedPaise: remaining };
+}
+
+/**
+ * Idempotently applies post-due-date penalty once per unpaid/part-paid bill.
+ * Skips bills with 0 balance, bills already penalized (penaltyAppliedAt IS NOT NULL),
+ * and bills in approved closed months.
+ */
+export async function applyOverduePenaltiesForSociety(
+  db: DrizzleD1Database,
+  societyId: string,
+  asOfDate: string,
+  actorUserId: string,
+  actorRole = "system",
+): Promise<{ penalizedCount: number }> {
+  const [society] = await db
+    .select({ settingsJson: societies.settingsJson })
+    .from(societies)
+    .where(eq(societies.id, societyId))
+    .limit(1);
+
+  const settings = parseSocietySettings(society?.settingsJson);
+  if (settings.penaltyMode === "none") {
+    return { penalizedCount: 0 };
+  }
+
+  const closedRows = await db
+    .select({ period: monthClosings.period })
+    .from(monthClosings)
+    .where(and(eq(monthClosings.societyId, societyId), eq(monthClosings.status, "approved")));
+  const closedPeriods = new Set(closedRows.map((r) => r.period));
+
+  const candidateBills = await db
+    .select({
+      id: bills.id,
+      flatId: bills.flatId,
+      flatNo: flats.flatNo,
+      period: bills.period,
+      totalPaise: bills.totalPaise,
+      arrearsPaise: bills.arrearsPaise,
+      interestPaise: bills.interestPaise,
+      paidPaise: bills.paidPaise,
+      dueDate: bills.dueDate,
+      status: bills.status,
+    })
+    .from(bills)
+    .innerJoin(flats, eq(bills.flatId, flats.id))
+    .where(
+      and(
+        eq(bills.societyId, societyId),
+        inArray(bills.status, ["issued", "part_paid", "overdue"]),
+        lt(bills.dueDate, asOfDate),
+        isNull(bills.penaltyAppliedAt),
+      ),
+    );
+
+  const now = nowIso();
+  let penalizedCount = 0;
+
+  for (const bill of candidateBills) {
+    if (closedPeriods.has(bill.period)) continue;
+
+    const oldBalance = Math.max(
+      0,
+      bill.totalPaise + bill.arrearsPaise + bill.interestPaise - bill.paidPaise,
+    );
+    if (oldBalance <= 0) {
+      await db
+        .update(bills)
+        .set({ penaltyAppliedAt: now, status: "paid" })
+        .where(eq(bills.id, bill.id));
+      continue;
+    }
+
+    const penalty =
+      settings.penaltyMode === "fixed_monthly"
+        ? settings.lateFeePaise
+        : Math.round(oldBalance * (settings.interestPercent / 100));
+
+    if (penalty <= 0) continue;
+
+    const newInterest = bill.interestPaise + penalty;
+    await db.batch([
+      db
+        .update(bills)
+        .set({
+          interestPaise: newInterest,
+          status: "overdue",
+          penaltyAppliedAt: now,
+        })
+        .where(and(eq(bills.id, bill.id), isNull(bills.penaltyAppliedAt))),
+      db.insert(billItems).values({
+        id: newId(),
+        societyId,
+        billId: bill.id,
+        chargeHeadId: null,
+        description: "Late Payment Penalty",
+        amountPaise: penalty,
+      }),
+    ]);
+
+    await writeAuditLog(db, {
+      societyId,
+      userId: actorUserId,
+      action: "billing.penalty_auto",
+      entity: "bill",
+      entityId: bill.id,
+      diff: {
+        actorRole,
+        flatNo: bill.flatNo,
+        period: bill.period,
+        amountPaise: penalty,
+        oldBalancePaise: oldBalance,
+        newBalancePaise: oldBalance + penalty,
+        reason: `Auto penalty after due date (${bill.dueDate})`,
+      },
+    });
+    penalizedCount++;
+  }
+
+  return { penalizedCount };
+}

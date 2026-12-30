@@ -1,0 +1,1676 @@
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  CreditCard,
+  Download,
+  FileSpreadsheet,
+  IndianRupee,
+  Lock,
+  MessageCircle,
+  Pencil,
+  Plus,
+  Printer,
+  Receipt,
+  Search,
+  Settings2,
+  Users,
+  XCircle,
+} from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { apiRequest } from "../api/client";
+import Modal from "../components/Modal";
+import MonthCloseTab from "../components/MonthCloseTab";
+import PaidReportModal from "../components/PaidReportModal";
+import { Pagination, type PaginationMeta } from "../components/Pagination";
+import ReceiptModal, { type ReceiptData } from "../components/ReceiptModal";
+import ReconciliationTab from "../components/ReconciliationTab";
+import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatCard, StatusBadge } from "../components/ui";
+import { COMMITTEE_ROLES, useAuthStore } from "../store/authStore";
+import { useT } from "../store/langStore";
+import { toast } from "../store/toastStore";
+
+interface Bill {
+  id: string;
+  flatId: string;
+  flatNo: string;
+  period: string;
+  billNo: string;
+  totalPaise: number;
+  arrearsPaise: number;
+  interestPaise: number;
+  paidPaise: number;
+  advanceAppliedPaise?: number;
+  dueDate: string;
+  status: string;
+}
+
+interface PenaltySettings {
+  penaltyMode: "none" | "fixed_monthly" | "percent_monthly";
+  lateFeePaise: number;
+  interestPercent: number;
+  dueMode: "end_of_month" | "fixed_day";
+  graceDays: number;
+  autoBillingEnabled?: boolean;
+}
+
+interface Payment {
+  id: string;
+  flatNo: string;
+  amountPaise: number;
+  method: string;
+  utr: string | null;
+  status: string;
+  receiptNo: string | null;
+  createdAt: string;
+}
+
+interface ChargeHead {
+  id: string;
+  name: string;
+  basis: "equal" | "per_sqft" | "fixed";
+  defaultAmountPaise: number;
+  fund: string;
+  active: boolean;
+}
+
+interface Defaulter {
+  flatId: string;
+  flatNo: string;
+  unpaidBillsCount: number;
+  totalDuePaise: number;
+  oldestDueDate: string;
+  periods: string[];
+}
+
+function formatPeriodLabel(period: string): string {
+  const [y, m] = period.split("-").map(Number);
+  if (!y || !m) return period;
+  const label = new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-IN", {
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  return `${label} (${period})`;
+}
+
+export default function BillingPage() {
+  const { role, society } = useAuthStore();
+  const t = useT();
+  const isCommittee = role ? COMMITTEE_ROLES.includes(role) : false;
+  const canManageBilling = role === "chairman" || role === "treasurer";
+  const canConfigurePenalty =
+    role === "chairman" || role === "treasurer" || role === "secretary";
+  const isTenant = role === "tenant";
+  const canReconcile = role === "chairman" || role === "treasurer";
+
+  const [tab, setTab] = useState<"bills" | "defaulters" | "heads" | "reconcile" | "close">("bills");
+  const [bills, setBills] = useState<Bill[]>([]);
+  const [payments, setPayments] = useState<Payment[]>([]);
+  const [heads, setHeads] = useState<ChargeHead[]>([]);
+  const [defaulters, setDefaulters] = useState<Defaulter[]>([]);
+
+  const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [billSearch, setBillSearch] = useState("");
+  const [billPeriodFilter, setBillPeriodFilter] = useState("all");
+  const [billStatusFilter, setBillStatusFilter] = useState<"all" | "unpaid" | "paid" | "rolled_over">("all");
+  const [billPage, setBillPage] = useState(1);
+  const BILLS_PER_PAGE = 12;
+  const [payPage, setPayPage] = useState(1);
+  const [payPagination, setPayPagination] = useState<PaginationMeta | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const [utrByBill, setUtrByBill] = useState<Record<string, string>>({});
+  const [amountByBill, setAmountByBill] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState("");
+  const [receipt, setReceipt] = useState<ReceiptData | null>(null);
+  const [waiveTarget, setWaiveTarget] = useState<{ bill: Bill; deltaRupees: number } | null>(null);
+  const [waiveReason, setWaiveReason] = useState("");
+  const [penalizingId, setPenalizingId] = useState<string | null>(null);
+  const [reverseTarget, setReverseTarget] = useState<Payment | null>(null);
+  const [reverseReason, setReverseReason] = useState("");
+  const [showPaidReport, setShowPaidReport] = useState(false);
+  const [copiedUpi, setCopiedUpi] = useState(false);
+
+  // Charge head form
+  const [headName, setHeadName] = useState("");
+  const [headBasis, setHeadBasis] = useState<"equal" | "per_sqft" | "fixed">("equal");
+  const [headAmountRupees, setHeadAmountRupees] = useState("");
+
+  // Edit charge head
+  const [editingHeadId, setEditingHeadId] = useState<string | null>(null);
+  const [editHeadName, setEditHeadName] = useState("");
+  const [editHeadBasis, setEditHeadBasis] = useState<"equal" | "per_sqft" | "fixed">("equal");
+  const [editHeadAmount, setEditHeadAmount] = useState("");
+
+  // Penalty settings
+  const [penaltyMode, setPenaltyMode] = useState<"none" | "fixed_monthly" | "percent_monthly">(
+    "fixed_monthly",
+  );
+  const [lateFeeRupees, setLateFeeRupees] = useState("100");
+  const [interestPercent, setInterestPercent] = useState("1.5");
+  const [dueMode, setDueMode] = useState<"end_of_month" | "fixed_day">("end_of_month");
+  const [graceDays, setGraceDays] = useState("10");
+  const [autoBillingEnabled, setAutoBillingEnabled] = useState(false);
+
+  async function loadPayments(targetPage = payPage) {
+    const r = await apiRequest<{ payments: Payment[]; pagination?: PaginationMeta }>(
+      `/billing/payments?page=${targetPage}&limit=10`,
+    );
+    setPayments(r.payments);
+    setPayPagination(r.pagination ?? null);
+  }
+
+  async function loadAll() {
+    const reqs: Promise<unknown>[] = [
+      apiRequest<{ bills: Bill[] }>("/billing/bills?limit=1000").then((r) => setBills(r.bills)),
+      loadPayments(payPage),
+    ];
+    if (isCommittee) {
+      reqs.push(
+        apiRequest<{ chargeHeads: ChargeHead[] }>("/billing/charge-heads?all=1").then((r) =>
+          setHeads(r.chargeHeads),
+        ),
+        apiRequest<{ defaulters: Defaulter[] }>("/billing/defaulters").then((r) =>
+          setDefaulters(r.defaulters),
+        ),
+        apiRequest<{ settings: PenaltySettings }>("/billing/settings").then((r) => {
+          setPenaltyMode(r.settings.penaltyMode);
+          setLateFeeRupees((r.settings.lateFeePaise / 100).toString());
+          setInterestPercent(r.settings.interestPercent.toString());
+          setDueMode(r.settings.dueMode || "end_of_month");
+          setGraceDays(r.settings.graceDays.toString());
+          setAutoBillingEnabled(Boolean(r.settings.autoBillingEnabled));
+        }),
+      );
+    }
+    await Promise.all(reqs);
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    loadPayments(payPage).catch(console.error);
+  }, [payPage]);
+
+  useEffect(() => {
+    loadAll().catch((err) => {
+      setLoading(false);
+      console.error(err);
+    });
+  }, [isCommittee]);
+
+  async function handleGenerate(e: FormEvent) {
+    e.preventDefault();
+    try {
+      const res = await apiRequest<{ generatedCount: number }>("/billing/generate", {
+        method: "POST",
+        body: JSON.stringify({ period }),
+      });
+      toast.success(`Generated ${res.generatedCount} bill(s) for ${period}`);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to generate bills");
+    }
+  }
+
+  async function handleSubmitUtr(bill: Bill) {
+    const utr = (utrByBill[bill.id] || "").replace(/\D/g, "");
+    if (!/^\d{12}$/.test(utr)) {
+      toast.error("Please enter a valid 12-digit numeric UPI UTR number.");
+      return;
+    }
+    const due = Math.max(
+      0,
+      bill.totalPaise + bill.arrearsPaise + bill.interestPaise - bill.paidPaise,
+    );
+    const customRupees = amountByBill[bill.id]?.trim();
+    const amountPaise = customRupees ? Math.round(Number(customRupees) * 100) : due;
+    if (!Number.isFinite(amountPaise) || amountPaise <= 0) {
+      toast.error("Please enter a valid payment amount.");
+      return;
+    }
+    try {
+      const res = await apiRequest<{ payment: Payment }>("/billing/payments", {
+        method: "POST",
+        body: JSON.stringify({
+          flatId: bill.flatId,
+          billId: bill.id,
+          amountPaise,
+          method: "upi",
+          utr,
+        }),
+      });
+      setPayments((prev) => [{ ...res.payment, flatNo: bill.flatNo }, ...prev]);
+      setPayPage(1);
+      toast.success("Payment submitted for treasurer verification");
+      setUtrByBill((prev) => ({ ...prev, [bill.id]: "" }));
+      setAmountByBill((prev) => ({ ...prev, [bill.id]: "" }));
+      await Promise.all([loadAll(), loadPayments(1)]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to submit UTR");
+    }
+  }
+
+  async function handleAddPenalty(bill: Bill, deltaRupees: number) {
+    if (deltaRupees < 0) {
+      setWaiveTarget({ bill, deltaRupees });
+      setWaiveReason("");
+      return;
+    }
+    if (penalizingId) return;
+    setPenalizingId(bill.id);
+    try {
+      await apiRequest(`/billing/bills/${bill.id}/adjust`, {
+        method: "POST",
+        body: JSON.stringify({
+          penaltyDeltaPaise: Math.round(deltaRupees * 100),
+          reason: "Late Payment Penalty",
+        }),
+      });
+      toast.success(`Updated penalty on Flat ${bill.flatNo}`);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to adjust penalty");
+    } finally {
+      setPenalizingId(null);
+    }
+  }
+
+  async function handleConfirmReverse(e: FormEvent) {
+    e.preventDefault();
+    if (!reverseTarget) return;
+    const reason = reverseReason.trim();
+    if (!reason) {
+      toast.error("Reason is required to reverse a verified payment");
+      return;
+    }
+    try {
+      await apiRequest(`/billing/payments/${reverseTarget.id}/reverse`, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      });
+      toast.success(`Payment for Flat ${reverseTarget.flatNo} reversed`);
+      setReverseTarget(null);
+      setReverseReason("");
+      await Promise.all([loadAll(), loadPayments(payPage)]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to reverse payment");
+    }
+  }
+
+  async function handleConfirmWaive(e: FormEvent) {
+    e.preventDefault();
+    if (!waiveTarget) return;
+    const reason = waiveReason.trim();
+    if (!reason) {
+      toast.error("Reason is required when waiving a penalty");
+      return;
+    }
+    try {
+      await apiRequest(`/billing/bills/${waiveTarget.bill.id}/adjust`, {
+        method: "POST",
+        body: JSON.stringify({
+          penaltyDeltaPaise: Math.round(waiveTarget.deltaRupees * 100),
+          reason,
+        }),
+      });
+      toast.success(`Waived penalty on Flat ${waiveTarget.bill.flatNo}`);
+      setWaiveTarget(null);
+      setWaiveReason("");
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to waive penalty");
+    }
+  }
+
+  async function handleSaveSettings(e: FormEvent) {
+    e.preventDefault();
+    try {
+      await apiRequest("/billing/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          penaltyMode,
+          lateFeePaise: Math.round(Number(lateFeeRupees || 0) * 100),
+          interestPercent: Number(interestPercent || 0),
+          dueMode,
+          graceDays: Number(graceDays || 10),
+          autoBillingEnabled,
+        }),
+      });
+      toast.success("Late penalty settings saved");
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save settings");
+    }
+  }
+
+  async function handleVerify(paymentId: string, action: "verify" | "reject") {
+    try {
+      await apiRequest(`/billing/payments/${paymentId}/verify`, {
+        method: "POST",
+        body: JSON.stringify({ action }),
+      });
+      toast.success(action === "verify" ? "Payment verified & receipt issued" : "Payment rejected");
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Verification failed");
+    }
+  }
+
+  async function handleOpenReceipt(paymentId: string) {
+    const res = await apiRequest<{ receipt: ReceiptData }>(`/billing/payments/${paymentId}/receipt`);
+    setReceipt(res.receipt);
+  }
+
+  async function handleAddHead(e: FormEvent) {
+    e.preventDefault();
+    await apiRequest("/billing/charge-heads", {
+      method: "POST",
+      body: JSON.stringify({
+        name: headName,
+        basis: headBasis,
+        defaultAmountPaise: Math.round(Number(headAmountRupees || 0) * 100),
+      }),
+    });
+    setHeadName("");
+    setHeadAmountRupees("");
+    setMessage("Charge head added.");
+    await loadAll();
+  }
+
+  async function handleToggleHead(head: ChargeHead) {
+    await apiRequest(`/billing/charge-heads/${head.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ active: !head.active }),
+    });
+    await loadAll();
+  }
+
+  function startEditHead(head: ChargeHead) {
+    setEditingHeadId(head.id);
+    setEditHeadName(head.name);
+    setEditHeadBasis(head.basis);
+    setEditHeadAmount((head.defaultAmountPaise / 100).toString());
+  }
+
+  async function handleSaveHead(e: FormEvent, headId: string) {
+    e.preventDefault();
+    await apiRequest(`/billing/charge-heads/${headId}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        name: editHeadName,
+        basis: editHeadBasis,
+        defaultAmountPaise: Math.round(Number(editHeadAmount || 0) * 100),
+      }),
+    });
+    setEditingHeadId(null);
+    setMessage("Charge head updated.");
+    await loadAll();
+  }
+
+  function shareBillWhatsApp(bill: Bill) {
+    const due =
+      Math.max(0, bill.totalPaise + bill.arrearsPaise + bill.interestPaise - bill.paidPaise) / 100;
+    const text = [
+      `*${society?.name || "Housing Society"} — Maintenance Bill*`,
+      `Flat: ${bill.flatNo} | Period: ${bill.period}`,
+      `Amount Due: ₹${due.toLocaleString("en-IN")}`,
+      `Due Date: ${bill.dueDate}`,
+      society?.upiId ? `UPI ID: ${society.upiId}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
+  }
+
+  function shareDefaulterWhatsApp(d: Defaulter) {
+    const text = [
+      `*${society?.name || "Housing Society"} — Payment Reminder*`,
+      `Flat ${d.flatNo} has ${d.unpaidBillsCount} pending maintenance bill(s) (${d.periods.join(", ")}).`,
+      `Total Due: ₹${(d.totalDuePaise / 100).toLocaleString("en-IN")}`,
+      society?.upiId ? `Please pay via UPI: ${society.upiId}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
+  }
+
+  function exportDefaultersCsv() {
+    const header = "Flat,Unpaid Bills,Total Due (INR),Oldest Due Date,Periods\n";
+    const rows = defaulters
+      .map(
+        (d) =>
+          `"${d.flatNo}",${d.unpaidBillsCount},${(d.totalDuePaise / 100).toFixed(2)},"${d.oldestDueDate}","${d.periods.join(" ")}"`,
+      )
+      .join("\n");
+    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `defaulters-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function exportFilteredBillsCsv() {
+    const header =
+      "Flat,Period,Bill No,Base (INR),Arrears (INR),Penalty (INR),Paid (INR),Balance Due (INR),Status\n";
+    const rows = filteredBills
+      .map((b) => {
+        const due = Math.max(0, b.totalPaise + b.arrearsPaise + b.interestPaise - b.paidPaise);
+        return `"${b.flatNo}","${b.period}","${b.billNo}",${(b.totalPaise / 100).toFixed(2)},${(b.arrearsPaise / 100).toFixed(2)},${(b.interestPaise / 100).toFixed(2)},${(b.paidPaise / 100).toFixed(2)},${(due / 100).toFixed(2)},"${b.status}"`;
+      })
+      .join("\n");
+    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `bills-${billStatusFilter}-${billPeriodFilter}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${filteredBills.length} bill record(s)`);
+  }
+
+  const activeBills = bills.filter((b) => b.status !== "rolled_over" && b.status !== "cancelled");
+  const summaryBills =
+    billPeriodFilter !== "all"
+      ? bills.filter((b) => b.status !== "cancelled" && b.period === billPeriodFilter)
+      : activeBills;
+  const totalBilledPaise = summaryBills.reduce(
+    (s, b) => s + b.totalPaise + b.arrearsPaise + b.interestPaise,
+    0,
+  );
+  const totalCollectedPaise = summaryBills.reduce((s, b) => s + b.paidPaise, 0);
+  const totalPendingPaise = summaryBills.reduce(
+    (s, b) => s + Math.max(0, b.totalPaise + b.arrearsPaise + b.interestPaise - b.paidPaise),
+    0,
+  );
+
+  const uniquePeriods = Array.from(new Set(bills.map((b) => b.period))).sort().reverse();
+  const filteredBills = bills.filter((b) => {
+    if (billPeriodFilter !== "all" && b.period !== billPeriodFilter) return false;
+    if (billStatusFilter === "unpaid" && (b.status === "paid" || b.status === "rolled_over")) {
+      return false;
+    }
+    if (billStatusFilter === "paid" && b.status !== "paid") return false;
+    if (billStatusFilter === "rolled_over" && b.status !== "rolled_over") return false;
+    if (billSearch && !b.flatNo.toLowerCase().includes(billSearch.toLowerCase())) return false;
+    return true;
+  });
+
+  const totalPages = Math.max(1, Math.ceil(filteredBills.length / BILLS_PER_PAGE));
+  const safePage = Math.min(billPage, totalPages);
+  const pagedBills = filteredBills.slice(
+    (safePage - 1) * BILLS_PER_PAGE,
+    safePage * BILLS_PER_PAGE,
+  );
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={t("billing.title")}
+        subtitle={
+          isTenant
+            ? "View-only — maintenance payments are submitted by your flat owner"
+            : society?.upiId
+              ? `Pay via UPI ID: ${society.upiId} and submit your UTR below`
+              : "Monthly maintenance bills and payment verification"
+        }
+        action={
+          canManageBilling && (
+            <form onSubmit={handleGenerate} className="flex items-center gap-2">
+              <input
+                type="month"
+                value={period}
+                onChange={(e) => setPeriod(e.target.value)}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium dark:border-slate-700 dark:bg-slate-900"
+              />
+              <button
+                type="submit"
+                className="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+              >
+                {t("billing.generate")}
+              </button>
+            </form>
+          )
+        }
+      />
+
+      {isCommittee && (
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => setTab("bills")}
+            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+              tab === "bills"
+                ? "bg-slate-900 text-white dark:bg-indigo-600"
+                : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-800"
+            }`}
+          >
+            <CreditCard className="h-3.5 w-3.5" />
+            {t("billing.tabBills")}
+          </button>
+          <button
+            onClick={() => setTab("defaulters")}
+            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+              tab === "defaulters"
+                ? "bg-slate-900 text-white dark:bg-indigo-600"
+                : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-800"
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            {t("billing.tabDefaulters")} ({defaulters.length})
+          </button>
+          {canConfigurePenalty && (
+            <button
+              onClick={() => setTab("heads")}
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                tab === "heads"
+                  ? "bg-slate-900 text-white dark:bg-indigo-600"
+                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-800"
+              }`}
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              {canManageBilling ? `${t("billing.tabHeads")} (${heads.length})` : "Penalty Rules"}
+            </button>
+          )}
+          {canReconcile && (
+            <button
+              onClick={() => setTab("reconcile")}
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                tab === "reconcile"
+                  ? "bg-slate-900 text-white dark:bg-indigo-600"
+                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-800"
+              }`}
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              {t("billing.tabReconcile")}
+            </button>
+          )}
+          {canReconcile && (
+            <button
+              onClick={() => setTab("close")}
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                tab === "close"
+                  ? "bg-slate-900 text-white dark:bg-indigo-600"
+                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-800"
+              }`}
+            >
+              <Lock className="h-3.5 w-3.5" />
+              Month Close
+            </button>
+          )}
+        </div>
+      )}
+
+      {message && (
+        <div className="rounded-xl bg-indigo-50 px-4 py-3 text-sm font-medium text-indigo-800 ring-1 ring-indigo-200">
+          {message}
+        </div>
+      )}
+
+      {/* TAB 1: BILLS & PAYMENTS */}
+      {tab === "reconcile" && canReconcile && <ReconciliationTab onUpdated={loadAll} />}
+      {tab === "close" && canReconcile && <MonthCloseTab onUpdated={loadAll} />}
+      {tab === "bills" &&
+        (loading ? (
+          <LoadingCards count={3} />
+        ) : (
+        <>
+          {/* Summary Strip */}
+          {bills.length > 0 && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
+              {isCommittee ? (
+                <>
+                  <StatCard
+                    label={t("billing.totalBilled")}
+                    value={`₹${(totalBilledPaise / 100).toLocaleString("en-IN")}`}
+                    icon={CreditCard}
+                    tone="indigo"
+                  />
+                  <StatCard
+                    label={t("billing.collected")}
+                    value={`₹${(totalCollectedPaise / 100).toLocaleString("en-IN")}`}
+                    hint={
+                      totalBilledPaise > 0
+                        ? `${Math.round((totalCollectedPaise / totalBilledPaise) * 100)}% collected`
+                        : undefined
+                    }
+                    icon={CheckCircle2}
+                    tone="emerald"
+                  />
+                  <StatCard
+                    label={t("billing.pending")}
+                    value={`₹${(totalPendingPaise / 100).toLocaleString("en-IN")}`}
+                    icon={IndianRupee}
+                    tone={totalPendingPaise > 0 ? "amber" : "emerald"}
+                  />
+                </>
+              ) : (
+                <>
+                  <StatCard
+                    label="Amount Payable"
+                    value={`₹${(totalPendingPaise / 100).toLocaleString("en-IN")}`}
+                    hint={
+                      totalPendingPaise > 0
+                        ? `${activeBills.filter((b) => b.status !== "paid").length} open bill(s)`
+                        : "All dues cleared"
+                    }
+                    icon={IndianRupee}
+                    tone={totalPendingPaise > 0 ? "amber" : "emerald"}
+                  />
+                  <StatCard
+                    label="Total Paid"
+                    value={`₹${(totalCollectedPaise / 100).toLocaleString("en-IN")}`}
+                    hint={`${payments.filter((p) => p.status === "verified").length} verified payment(s)`}
+                    icon={CheckCircle2}
+                    tone="emerald"
+                  />
+                  <StatCard
+                    label="Awaiting Verification"
+                    value={payments.filter((p) => p.status === "submitted").length}
+                    hint={
+                      payments.some((p) => p.status === "submitted")
+                        ? "Treasurer will verify soon"
+                        : "No pending submissions"
+                    }
+                    icon={CreditCard}
+                    tone="indigo"
+                  />
+                </>
+              )}
+            </div>
+          )}
+
+          {!isCommittee && totalPendingPaise > 0 && society?.upiId && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-indigo-50 p-4 text-sm ring-1 ring-indigo-200 dark:bg-indigo-500/10 dark:ring-indigo-500/30">
+              <div>
+                <p className="font-bold text-indigo-950 dark:text-indigo-200">
+                  Pay ₹{(totalPendingPaise / 100).toLocaleString("en-IN")} via UPI
+                </p>
+                <p className="mt-0.5 text-xs text-indigo-800 dark:text-indigo-300">
+                  Send to <code className="font-mono font-bold">{society.upiId}</code>, then enter
+                  your 12-digit UTR below.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(society.upiId || "");
+                  setCopiedUpi(true);
+                  toast.success("UPI ID copied");
+                  setTimeout(() => setCopiedUpi(false), 2000);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                {copiedUpi ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedUpi ? "Copied" : "Copy UPI ID"}
+              </button>
+            </div>
+          )}
+
+          {/* Filters */}
+          {bills.length > 0 && (
+            <div className="flex flex-col gap-3 rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ["all", t("common.all")],
+                    ["unpaid", t("billing.unpaid")],
+                    ["paid", t("status.paid")],
+                    ["rolled_over", t("billing.carriedForward")],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    onClick={() => {
+                      setBillStatusFilter(key);
+                      setBillPage(1);
+                    }}
+                    className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                      billStatusFilter === key
+                        ? "bg-slate-900 text-white dark:bg-indigo-600"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+                <select
+                  value={billPeriodFilter}
+                  onChange={(e) => {
+                    setBillPeriodFilter(e.target.value);
+                    setBillPage(1);
+                  }}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                >
+                  <option value="all">{t("billing.allMonths")}</option>
+                  {uniquePeriods.map((p) => (
+                    <option key={p} value={p}>
+                      {formatPeriodLabel(p)}
+                    </option>
+                  ))}
+                </select>
+                {isCommittee && (
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      value={billSearch}
+                      onChange={(e) => {
+                        setBillSearch(e.target.value);
+                        setBillPage(1);
+                      }}
+                      placeholder="Flat no..."
+                      className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-500 sm:w-32"
+                    />
+                  </div>
+                )}
+                {isCommittee && filteredBills.length > 0 && (
+                  <>
+                    <button
+                      onClick={exportFilteredBillsCsv}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
+                      title="Export filtered bills as CSV"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Export CSV
+                    </button>
+                    <button
+                      onClick={() => setShowPaidReport(true)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+                      title="Print / export filtered bills as PDF"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      Print / PDF
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {filteredBills.length === 0 ? (
+            <EmptyState
+              icon={CreditCard}
+              title="No matching bills"
+              description="Try clearing your filters or generate bills for the current period."
+            />
+          ) : (
+            <>
+              <div className="grid gap-3 md:hidden">
+                {pagedBills.map((b) => {
+                  const grandTotal = b.totalPaise + b.arrearsPaise + b.interestPaise;
+                  const due = Math.max(0, grandTotal - b.paidPaise);
+                  const canPay = !isTenant && b.status !== "rolled_over" && b.status !== "paid" && due > 0;
+                  const monthLabel = formatPeriodLabel(b.period);
+
+                  return (
+                    <div
+                      key={b.id}
+                      className="space-y-3 rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-bold text-slate-900 dark:text-white">
+                            Flat {b.flatNo}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {monthLabel} · {b.billNo}
+                          </p>
+                        </div>
+                        <div className="flex flex-col items-end gap-1">
+                          <StatusBadge status={b.status} />
+                          <span className="text-sm font-bold text-slate-900 dark:text-white">
+                            Due: ₹{(due / 100).toLocaleString("en-IN")}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5 text-xs dark:bg-slate-800/70">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-500 dark:text-slate-400">Base</span>
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            ₹{(b.totalPaise / 100).toLocaleString("en-IN")}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-500 dark:text-slate-400">Paid</span>
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                            ₹{(b.paidPaise / 100).toLocaleString("en-IN")}
+                          </span>
+                        </div>
+                        {b.arrearsPaise > 0 && (
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500 dark:text-slate-400">Arrears</span>
+                            <span className="font-semibold text-amber-700 dark:text-amber-400">
+                              ₹{(b.arrearsPaise / 100).toLocaleString("en-IN")}
+                            </span>
+                          </div>
+                        )}
+                        {b.interestPaise > 0 && (
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500 dark:text-slate-400">Penalty</span>
+                            <span className="font-semibold text-rose-600 dark:text-rose-400">
+                              +₹{(b.interestPaise / 100).toLocaleString("en-IN")}
+                            </span>
+                          </div>
+                        )}
+                        {(b.advanceAppliedPaise ?? 0) > 0 && (
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500 dark:text-slate-400">Advance Adjusted</span>
+                            <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                              -₹{((b.advanceAppliedPaise ?? 0) / 100).toLocaleString("en-IN")}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {canPay && (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-[96px_1fr] gap-2">
+                            <input
+                              type="number"
+                              min="1"
+                              step="1"
+                              value={amountByBill[b.id] ?? String(Math.round(due / 100))}
+                              onChange={(e) =>
+                                setAmountByBill((prev) => ({ ...prev, [b.id]: e.target.value }))
+                              }
+                              aria-label="Amount in rupees"
+                              placeholder="₹ Amount"
+                              className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                            />
+                            <input
+                              inputMode="numeric"
+                              maxLength={12}
+                              value={utrByBill[b.id] || ""}
+                              onChange={(e) =>
+                                setUtrByBill((prev) => ({
+                                  ...prev,
+                                  [b.id]: e.target.value.replace(/\D/g, "").slice(0, 12),
+                                }))
+                              }
+                              placeholder="12-digit UPI UTR"
+                              className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-500"
+                            />
+                          </div>
+                          <button
+                            onClick={() => handleSubmitUtr(b)}
+                            className="w-full rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                          >
+                            Submit Payment
+                          </button>
+
+                          {isCommittee && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                              <button
+                                onClick={() => shareBillWhatsApp(b)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                              >
+                                <MessageCircle className="h-3.5 w-3.5" />
+                                WhatsApp
+                              </button>
+
+                              {canManageBilling && (
+                                <div className="flex items-center gap-1.5">
+                                  {b.interestPaise === 0 && (
+                                    <button
+                                      disabled={penalizingId === b.id}
+                                      onClick={() =>
+                                        handleAddPenalty(b, Number(lateFeeRupees || 100))
+                                      }
+                                      className="rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:bg-rose-500/15 dark:text-rose-300"
+                                    >
+                                      +₹{lateFeeRupees || 100} Penalty
+                                    </button>
+                                  )}
+                                    {b.interestPaise > 0 && (
+                                      <button
+                                        onClick={() =>
+                                          handleAddPenalty(
+                                            b,
+                                            -Math.min(
+                                              b.interestPaise / 100,
+                                              Number(lateFeeRupees || 100),
+                                            ),
+                                          )
+                                        }
+                                        className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                                      >
+                                        Waive
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="hidden overflow-x-auto rounded-2xl bg-white shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800 md:block">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
+                    <tr>
+                      <th className="whitespace-nowrap px-4 py-3">Flat / Month</th>
+                      <th className="whitespace-nowrap px-4 py-3">Breakdown</th>
+                      <th className="whitespace-nowrap px-4 py-3">Total Due</th>
+                      <th className="whitespace-nowrap px-4 py-3">Status</th>
+                      <th className="whitespace-nowrap px-4 py-3">Submit UPI UTR</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {pagedBills.map((b) => {
+                      const grandTotal = b.totalPaise + b.arrearsPaise + b.interestPaise;
+                      const due = Math.max(0, grandTotal - b.paidPaise);
+                      const canPay = !isTenant && b.status !== "rolled_over" && b.status !== "paid" && due > 0;
+                      const monthLabel = formatPeriodLabel(b.period);
+                      return (
+                        <tr
+                          key={b.id}
+                          className="transition hover:bg-slate-50/70 dark:hover:bg-slate-800/50"
+                        >
+                          <td className="whitespace-nowrap px-3 py-3">
+                            <div className="font-semibold text-slate-900 dark:text-white">
+                              {b.flatNo}
+                            </div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                              {monthLabel}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-xs text-slate-600 dark:text-slate-300">
+                            <div>Base: ₹{(b.totalPaise / 100).toLocaleString("en-IN")}</div>
+                            {(b.arrearsPaise > 0 || b.interestPaise > 0 || (b.advanceAppliedPaise ?? 0) > 0) && (
+                              <div className="mt-0.5 flex flex-wrap gap-x-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                {b.arrearsPaise > 0 && (
+                                  <span>Arrears ₹{(b.arrearsPaise / 100).toLocaleString("en-IN")}</span>
+                                )}
+                                {b.interestPaise > 0 && (
+                                  <span className="font-semibold text-rose-600 dark:text-rose-400">
+                                    + ₹{(b.interestPaise / 100).toLocaleString("en-IN")} penalty
+                                  </span>
+                                )}
+                                {(b.advanceAppliedPaise ?? 0) > 0 && (
+                                  <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                                    · Adv -₹{((b.advanceAppliedPaise ?? 0) / 100).toLocaleString("en-IN")}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3 font-semibold text-slate-900 dark:text-white">
+                            ₹{(due / 100).toLocaleString("en-IN")}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3">
+                            <StatusBadge status={b.status} />
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3">
+                            {canPay ? (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min="1"
+                                  step="1"
+                                  value={amountByBill[b.id] ?? String(Math.round(due / 100))}
+                                  onChange={(e) =>
+                                    setAmountByBill((prev) => ({ ...prev, [b.id]: e.target.value }))
+                                  }
+                                  aria-label="Amount in rupees"
+                                  className="w-16 rounded-lg border border-slate-300 bg-transparent px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700"
+                                />
+                                <input
+                                  inputMode="numeric"
+                                  maxLength={12}
+                                  value={utrByBill[b.id] || ""}
+                                  onChange={(e) =>
+                                    setUtrByBill((prev) => ({
+                                      ...prev,
+                                      [b.id]: e.target.value.replace(/\D/g, "").slice(0, 12),
+                                    }))
+                                  }
+                                  placeholder="12-digit UTR"
+                                  className="w-24 rounded-lg border border-slate-300 bg-transparent px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700"
+                                />
+                                <button
+                                  onClick={() => handleSubmitUtr(b)}
+                                  className="whitespace-nowrap rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                                >
+                                  Submit
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                                {b.status === "rolled_over"
+                                  ? "Carried Forward"
+                                  : isTenant && b.status !== "paid"
+                                    ? "Owner pays"
+                                    : "Settled"}
+                              </span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3 text-right">
+                            {canPay && (
+                              <div className="inline-flex flex-nowrap items-center justify-end gap-1">
+                                {canManageBilling && (
+                                  <>
+                                    {b.interestPaise === 0 && (
+                                      <button
+                                        disabled={penalizingId === b.id}
+                                        onClick={() =>
+                                          handleAddPenalty(b, Number(lateFeeRupees || 100))
+                                        }
+                                        className="whitespace-nowrap rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:bg-rose-500/15 dark:text-rose-300"
+                                        title="Add late penalty"
+                                      >
+                                        +₹{lateFeeRupees || 100}
+                                      </button>
+                                    )}
+                                    {b.interestPaise > 0 && (
+                                      <button
+                                        onClick={() =>
+                                          handleAddPenalty(
+                                            b,
+                                            -Math.min(
+                                              b.interestPaise / 100,
+                                              Number(lateFeeRupees || 100),
+                                            ),
+                                          )
+                                        }
+                                        className="whitespace-nowrap rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                                        title="Waive 1 month penalty"
+                                      >
+                                        -₹{Math.min(b.interestPaise / 100, Number(lateFeeRupees || 100))}
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                                <button
+                                  onClick={() => shareBillWhatsApp(b)}
+                                  className="inline-flex items-center rounded-lg bg-emerald-50 p-1.5 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                                  title="Share on WhatsApp"
+                                >
+                                  <MessageCircle className="h-4 w-4" />
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {totalPages > 1 && (
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                  <span>
+                    Page {safePage} of {totalPages} ({filteredBills.length} bills)
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      disabled={safePage <= 1}
+                      onClick={() => setBillPage((p) => Math.max(1, p - 1))}
+                      className="rounded-lg bg-white px-3 py-1.5 font-semibold ring-1 ring-slate-200 disabled:opacity-40 dark:bg-slate-900 dark:ring-slate-800"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      disabled={safePage >= totalPages}
+                      onClick={() => setBillPage((p) => Math.min(totalPages, p + 1))}
+                      className="rounded-lg bg-white px-3 py-1.5 font-semibold ring-1 ring-slate-200 disabled:opacity-40 dark:bg-slate-900 dark:ring-slate-800"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          <section className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              {t("billing.payHistory")}
+            </h2>
+            {payments.length === 0 ? (
+              <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+                No payments submitted yet.
+              </p>
+            ) : (
+              <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+                {payments.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          Flat {p.flatNo}
+                        </span>
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          ₹{(p.amountPaise / 100).toLocaleString("en-IN")}
+                        </span>
+                        <StatusBadge status={p.status} />
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {p.method.toUpperCase()} · UTR: {p.utr || "N/A"}
+                        {p.receiptNo ? ` · Receipt: ${p.receiptNo}` : ""}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {p.status === "verified" && (
+                        <>
+                          <button
+                            onClick={() => handleOpenReceipt(p.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                          >
+                            <Receipt className="h-3.5 w-3.5" />
+                            {t("billing.receipt")}
+                          </button>
+                          {canManageBilling && (
+                            <button
+                              onClick={() => {
+                                setReverseReason("");
+                                setReverseTarget(p);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300"
+                            >
+                              Reverse
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {canManageBilling && p.status === "submitted" && (
+                        <>
+                          <button
+                            onClick={() => handleVerify(p.id, "verify")}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            {t("billing.verify")}
+                          </button>
+                          <button
+                            onClick={() => handleVerify(p.id, "reject")}
+                            className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            {t("billing.reject")}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <Pagination pagination={payPagination} onPageChange={setPayPage} />
+          </section>
+        </>
+      ))}
+
+      {/* TAB 2: DEFAULTER REPORT */}
+      {tab === "defaulters" && isCommittee && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <p className="text-sm text-slate-600">
+              Total outstanding across {defaulters.length} flat(s):{" "}
+              <span className="font-bold text-slate-900">
+                ₹
+                {(
+                  defaulters.reduce((sum, d) => sum + d.totalDuePaise, 0) / 100
+                ).toLocaleString("en-IN")}
+              </span>
+            </p>
+            {defaulters.length > 0 && (
+              <button
+                onClick={exportDefaultersCsv}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </button>
+            )}
+          </div>
+
+          {defaulters.length === 0 ? (
+            <EmptyState
+              icon={CheckCircle2}
+              title="Zero defaulters"
+              description="All generated bills are fully settled."
+            />
+          ) : (
+            <>
+              <div className="grid gap-3 md:hidden">
+                {defaulters.map((d) => (
+                  <div
+                    key={d.flatId}
+                    className="flex items-center justify-between gap-3 rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          Flat {d.flatNo}
+                        </span>
+                        <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                          {d.unpaidBillsCount} unpaid
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                        Periods: {d.periods.join(", ")}
+                      </p>
+                      <p className="mt-1 text-sm font-bold text-rose-600 dark:text-rose-400">
+                        Due: ₹{(d.totalDuePaise / 100).toLocaleString("en-IN")}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => shareDefaulterWhatsApp(d)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" />
+                      Remind
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="hidden overflow-x-auto rounded-2xl bg-white shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800 md:block">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
+                    <tr>
+                      <th className="px-5 py-3.5">Flat</th>
+                      <th className="px-5 py-3.5">Unpaid Bills</th>
+                      <th className="px-5 py-3.5">Periods</th>
+                      <th className="px-5 py-3.5">Total Due</th>
+                      <th className="px-5 py-3.5 text-right">Remind</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {defaulters.map((d) => (
+                      <tr key={d.flatId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                        <td className="px-5 py-3.5 font-semibold text-slate-900 dark:text-white">
+                          {d.flatNo}
+                        </td>
+                        <td className="px-5 py-3.5 text-slate-600 dark:text-slate-300">
+                          {d.unpaidBillsCount}
+                        </td>
+                        <td className="px-5 py-3.5 text-xs text-slate-500 dark:text-slate-400">
+                          {d.periods.join(", ")}
+                        </td>
+                        <td className="px-5 py-3.5 font-bold text-rose-700 dark:text-rose-400">
+                          ₹{(d.totalDuePaise / 100).toLocaleString("en-IN")}
+                        </td>
+                        <td className="px-5 py-3.5 text-right">
+                          <button
+                            onClick={() => shareDefaulterWhatsApp(d)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            WhatsApp
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: CHARGE HEADS & PENALTY RULES */}
+      {tab === "heads" && canConfigurePenalty && (
+        <div className="space-y-6">
+          <form
+            onSubmit={handleSaveSettings}
+            className="space-y-4 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800"
+          >
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Late Payment Penalty Rule
+              </h3>
+              <p className="text-xs text-slate-500">
+                Automatically rolls unpaid prior bills into the next month&apos;s bill and adds the
+                configured penalty.
+              </p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-600">Penalty Mode</label>
+                <select
+                  value={penaltyMode}
+                  onChange={(e) =>
+                    setPenaltyMode(
+                      e.target.value as "none" | "fixed_monthly" | "percent_monthly",
+                    )
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                >
+                  <option value="fixed_monthly">Fixed ₹ per unpaid month</option>
+                  <option value="percent_monthly">% Interest per month</option>
+                  <option value="none">No automatic penalty</option>
+                </select>
+              </div>
+              {penaltyMode === "fixed_monthly" && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Monthly Penalty (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={lateFeeRupees}
+                    onChange={(e) => setLateFeeRupees(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              )}
+              {penaltyMode === "percent_monthly" && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Interest (% / month)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    value={interestPercent}
+                    onChange={(e) => setInterestPercent(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Due Date Rule
+                </label>
+                <select
+                  value={dueMode}
+                  onChange={(e) => setDueMode(e.target.value as "end_of_month" | "fixed_day")}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                >
+                  <option value="end_of_month">Last day of month (28/30/31)</option>
+                  <option value="fixed_day">Fixed day of month</option>
+                </select>
+              </div>
+              {dueMode === "fixed_day" && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Due Day (1–28)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="28"
+                    value={graceDays}
+                    onChange={(e) => setGraceDays(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-transparent px-3 py-2 text-sm dark:border-slate-700"
+                  />
+                </div>
+              )}
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-700"
+                >
+                  Save Rule
+                </button>
+              </div>
+              <div className="sm:col-span-4">
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
+                  <input
+                    type="checkbox"
+                    checked={autoBillingEnabled}
+                    onChange={(e) => setAutoBillingEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      Auto-generate monthly bills on the 1st at 00:00 IST
+                    </span>
+                    <span className="block text-slate-500 dark:text-slate-400">
+                      Off by default so no society is auto-billed before opening balances and charge
+                      heads are verified.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
+          </form>
+
+          {canManageBilling && (
+            <>
+              <form
+                onSubmit={handleAddHead}
+            className="grid gap-3 rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 sm:grid-cols-4"
+          >
+            <input
+              required
+              value={headName}
+              onChange={(e) => setHeadName(e.target.value)}
+              placeholder="Charge name (e.g. Sinking Fund)"
+              className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            />
+            <select
+              value={headBasis}
+              onChange={(e) => setHeadBasis(e.target.value as "equal" | "per_sqft" | "fixed")}
+              className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="equal">Equal per flat</option>
+              <option value="per_sqft">Per sq ft</option>
+              <option value="fixed">Fixed</option>
+            </select>
+            <input
+              required
+              type="number"
+              min="0"
+              step="0.01"
+              value={headAmountRupees}
+              onChange={(e) => setHeadAmountRupees(e.target.value)}
+              placeholder="Amount (₹)"
+              className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+            >
+              <Plus className="h-4 w-4" />
+              Add Charge Head
+            </button>
+          </form>
+
+          <div className="divide-y divide-slate-100 rounded-2xl bg-white shadow-xs ring-1 ring-slate-200/80 dark:divide-slate-800 dark:bg-slate-900 dark:ring-slate-800">
+            {heads.map((h) =>
+              editingHeadId === h.id ? (
+                <form
+                  key={h.id}
+                  onSubmit={(e) => handleSaveHead(e, h.id)}
+                  className="grid gap-2 p-4 sm:grid-cols-4"
+                >
+                  <input
+                    required
+                    value={editHeadName}
+                    onChange={(e) => setEditHeadName(e.target.value)}
+                    className="rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
+                  />
+                  <select
+                    value={editHeadBasis}
+                    onChange={(e) =>
+                      setEditHeadBasis(e.target.value as "equal" | "per_sqft" | "fixed")
+                    }
+                    className="rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
+                  >
+                    <option value="equal">Equal per flat</option>
+                    <option value="per_sqft">Per sq ft</option>
+                    <option value="fixed">Fixed</option>
+                  </select>
+                  <input
+                    required
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editHeadAmount}
+                    onChange={(e) => setEditHeadAmount(e.target.value)}
+                    className="rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      className="flex-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingHeadId(null)}
+                      className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div key={h.id} className="flex items-center justify-between px-5 py-3.5 text-sm">
+                  <div>
+                    <p className="font-semibold text-slate-900">{h.name}</p>
+                    <p className="text-xs text-slate-500 capitalize">
+                      ₹{(h.defaultAmountPaise / 100).toLocaleString("en-IN")} ·{" "}
+                      {h.basis.replace("_", " ")}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => startEditHead(h)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => handleToggleHead(h)}
+                      className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                        h.active
+                          ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                          : "bg-slate-100 text-slate-500"
+                      }`}
+                    >
+                      {h.active ? "Active" : "Paused"}
+                    </button>
+                  </div>
+                </div>
+              ),
+            )}
+          </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {receipt && <ReceiptModal receipt={receipt} onClose={() => setReceipt(null)} />}
+      <Modal
+        open={Boolean(waiveTarget)}
+        onClose={() => setWaiveTarget(null)}
+        title="Waive Penalty"
+        subtitle={
+          waiveTarget
+            ? `Flat ${waiveTarget.bill.flatNo} (${waiveTarget.bill.period}) — Waive ₹${Math.abs(waiveTarget.deltaRupees)}`
+            : ""
+        }
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleConfirmWaive} className="space-y-4">
+          <div>
+            <label className={labelCls}>Reason for Waiver (required)</label>
+            <input
+              required
+              autoFocus
+              value={waiveReason}
+              onChange={(e) => setWaiveReason(e.target.value)}
+              placeholder="e.g. First-time delay / paid via bank before due date"
+              className={inputCls}
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setWaiveTarget(null)}
+              className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              Waive Penalty
+            </button>
+          </div>
+        </form>
+      </Modal>
+      <Modal
+        open={Boolean(reverseTarget)}
+        onClose={() => setReverseTarget(null)}
+        title="Reverse Verified Payment"
+        subtitle={
+          reverseTarget
+            ? `Flat ${reverseTarget.flatNo} — ₹${(reverseTarget.amountPaise / 100).toLocaleString("en-IN")} (${reverseTarget.receiptNo || "Verified"})`
+            : ""
+        }
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleConfirmReverse} className="space-y-4">
+          <div>
+            <label className={labelCls}>Reason for Reversal (required)</label>
+            <input
+              required
+              autoFocus
+              value={reverseReason}
+              onChange={(e) => setReverseReason(e.target.value)}
+              placeholder="e.g. Wrong flat / TEST entry cleanup / Cheque bounced"
+              className={inputCls}
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setReverseTarget(null)}
+              className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+            >
+              Confirm Reversal
+            </button>
+          </div>
+        </form>
+      </Modal>
+      {showPaidReport && (
+        <PaidReportModal
+          societyName={society?.name || "Housing Society"}
+          periodLabel={billPeriodFilter === "all" ? "All Months" : billPeriodFilter}
+          filterLabel={
+            billStatusFilter === "all"
+              ? "All Bills"
+              : billStatusFilter === "unpaid"
+                ? "Unpaid"
+                : billStatusFilter === "paid"
+                  ? "Paid"
+                  : "Part Paid"
+          }
+          rows={filteredBills}
+          onClose={() => setShowPaidReport(false)}
+        />
+      )}
+    </div>
+  );
+}
