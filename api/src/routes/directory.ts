@@ -93,6 +93,14 @@ directoryRoutes.patch("/society", requireRole("chairman"), async (c) => {
 
   if (Object.keys(updates).length > 0) {
     await db.update(societies).set(updates).where(eq(societies.id, auth.societyId));
+    await writeAuditLog(db, {
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "society.update",
+      entity: "society",
+      entityId: auth.societyId,
+      diff: { actorRole: auth.role, updatedFields: Object.keys(updates) },
+    });
   }
 
   const [updated] = await db
@@ -158,6 +166,16 @@ directoryRoutes.post("/contacts", requireRole(...COMMITTEE_DIRECTORY_ROLES), asy
     .from(societyContacts)
     .where(eq(societyContacts.id, id))
     .limit(1);
+
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "contact.create",
+    entity: "society_contact",
+    entityId: id,
+    diff: { actorRole: auth.role, name: created.name, category: created.category },
+  });
+
   return c.json({ contact: created }, 201);
 });
 
@@ -210,6 +228,15 @@ directoryRoutes.patch("/contacts/:id", requireRole(...COMMITTEE_DIRECTORY_ROLES)
     .where(eq(societyContacts.id, id))
     .limit(1);
 
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "contact.update",
+    entity: "society_contact",
+    entityId: id,
+    diff: { actorRole: auth.role, name: updated.name, category: updated.category },
+  });
+
   return c.json({ contact: updated });
 });
 
@@ -239,6 +266,15 @@ directoryRoutes.delete("/contacts/:id", requireRole(...COMMITTEE_DIRECTORY_ROLES
   await db
     .delete(societyContacts)
     .where(and(eq(societyContacts.societyId, auth.societyId), eq(societyContacts.id, id)));
+
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "contact.delete",
+    entity: "society_contact",
+    entityId: id,
+    diff: { actorRole: auth.role },
+  });
 
   return c.json({ ok: true });
 });
@@ -988,6 +1024,15 @@ directoryRoutes.delete(
       .delete(societyMembers)
       .where(and(eq(societyMembers.societyId, auth.societyId), eq(societyMembers.id, memberId)));
 
+    await writeAuditLog(db, {
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "member.delete",
+      entity: "society_member",
+      entityId: memberId,
+      diff: { actorRole: auth.role, removedUserId: target.userId, oldRole: target.role },
+    });
+
     return c.json({ ok: true });
   },
 );
@@ -1059,6 +1104,15 @@ directoryRoutes.post("/committee", requireRole("chairman"), async (c) => {
     });
   }
 
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "committee.assign",
+    entity: "society_member",
+    entityId: existingMember?.id ?? userId,
+    diff: { actorRole: auth.role, name, role },
+  });
+
   return c.json({ ok: true, userId, role, tempPassword }, 201);
 });
 
@@ -1101,6 +1155,15 @@ directoryRoutes.patch("/committee/:memberId", requireRole("chairman"), async (c)
     .update(societyMembers)
     .set({ role: nextRole })
     .where(eq(societyMembers.id, target.id));
+
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "committee.role_change",
+    entity: "society_member",
+    entityId: target.id,
+    diff: { actorRole: auth.role, oldRole: target.role, newRole: nextRole },
+  });
 
   return c.json({ ok: true, role: nextRole });
 });

@@ -187,6 +187,16 @@ meetingRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
 
   await db.update(meetings).set(updates).where(eq(meetings.id, id));
   const [updated] = await db.select().from(meetings).where(eq(meetings.id, id)).limit(1);
+
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "meeting.update",
+    entity: "meeting",
+    entityId: id,
+    diff: { actorRole: auth.role, title: updated.title, status: updated.status },
+  });
+
   return c.json({ meeting: updated });
 });
 

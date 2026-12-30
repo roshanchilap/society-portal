@@ -156,6 +156,14 @@ export default {
             .limit(1);
           if (!prevClosed) {
             console.warn(`Cron skipped ${soc.id} (${period}): previous month ${prevPeriod} not closed`);
+            await writeAuditLog(db, {
+              societyId: soc.id,
+              userId: admin.userId,
+              action: "billing.cron_skip",
+              entity: "society",
+              entityId: soc.id,
+              diff: { period, prevPeriod, reason: "previous_month_open" },
+            }).catch(() => {});
             continue;
           }
         }
@@ -179,6 +187,14 @@ export default {
         }
       } catch (err) {
         console.error(`Cron failed for society ${soc.id}:`, err);
+        await writeAuditLog(db, {
+          societyId: soc.id,
+          userId: "system",
+          action: "billing.cron_error",
+          entity: "society",
+          entityId: soc.id,
+          diff: { period, message: err instanceof Error ? err.message : String(err) },
+        }).catch(() => {});
       }
     }
   },

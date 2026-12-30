@@ -1,7 +1,7 @@
 import { CheckCircle2, Download, Lock, Printer, RotateCcw, Search, Trash2, X, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { apiRequest } from "../api/client";
+import { apiRequest, ApiError } from "../api/client";
 import Modal from "./Modal";
 import MonthPicker from "./MonthPicker";
 import { inputCls, labelCls, StatusBadge } from "./ui";
@@ -84,6 +84,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
     new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 7),
   );
   const [loading, setLoading] = useState(true);
+  const [actionBusy, setActionBusy] = useState(false);
   const [isClosed, setIsClosed] = useState(false);
   const [livePreview, setLivePreview] = useState<{
     totals: MonthTotals;
@@ -125,6 +126,10 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLivePreview(null);
+    setClosings([]);
+    setAdjustments([]);
+    setStaleDiff(null);
     try {
       const [mc, fl] = await Promise.all([
         apiRequest<{
@@ -243,6 +248,8 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
   }
 
   async function handleProposeClose() {
+    if (actionBusy) return;
+    setActionBusy(true);
     try {
       await apiRequest("/billing/month-close/propose", {
         method: "POST",
@@ -253,17 +260,35 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       onUpdated?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to propose month close");
+    } finally {
+      setActionBusy(false);
     }
   }
 
+  const [staleDiff, setStaleDiff] = useState<{
+    proposedTotals: Record<string, number>;
+    freshTotals: Record<string, number>;
+  } | null>(null);
+
   async function handleApproveClose(id: string) {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setStaleDiff(null);
     try {
       await apiRequest(`/billing/month-close/${id}/approve`, { method: "POST" });
       toast.success(t("monthClose.toastApproved", { period: formatPeriod(period, lang) }));
       await loadData();
       onUpdated?.();
     } catch (err) {
+      if (err instanceof ApiError && err.code === "STALE_SNAPSHOT" && err.data?.proposedTotals && err.data?.freshTotals) {
+        setStaleDiff({
+          proposedTotals: err.data.proposedTotals as Record<string, number>,
+          freshTotals: err.data.freshTotals as Record<string, number>,
+        });
+      }
       toast.error(err instanceof Error ? err.message : "Failed to approve month close");
+    } finally {
+      setActionBusy(false);
     }
   }
 
@@ -315,6 +340,8 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
   }
 
   async function handleCancelClose(id: string) {
+    if (actionBusy) return;
+    setActionBusy(true);
     try {
       await apiRequest(`/billing/month-close/${id}`, { method: "DELETE" });
       toast.success(t("monthClose.toastCancelled"));
@@ -322,16 +349,20 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       onUpdated?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to cancel month close");
+    } finally {
+      setActionBusy(false);
     }
   }
 
   async function handleProposeAdjustment(e: FormEvent) {
     e.preventDefault();
+    if (actionBusy) return;
     const amountPaise = Math.round(Number(adjAmountRupees || 0) * 100);
     if (!adjFlatId || amountPaise <= 0 || !adjReason.trim()) {
       toast.error("Flat, positive amount, and reason are required");
       return;
     }
+    setActionBusy(true);
     try {
       await apiRequest("/billing/adjustments", {
         method: "POST",
@@ -355,10 +386,14 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       await loadData();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to propose adjustment");
+    } finally {
+      setActionBusy(false);
     }
   }
 
   async function handleApproveAdjustment(id: string) {
+    if (actionBusy) return;
+    setActionBusy(true);
     try {
       await apiRequest(`/billing/adjustments/${id}/approve`, { method: "POST" });
       toast.success(t("monthClose.toastAdjApproved"));
@@ -366,6 +401,8 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       onUpdated?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to approve adjustment");
+    } finally {
+      setActionBusy(false);
     }
   }
 
@@ -382,6 +419,12 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to cancel adjustment");
     }
+  }
+
+  function escapeCsvCell(raw: unknown): string {
+    const s = String(raw ?? "");
+    const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+    return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   }
 
   function exportCsv() {
@@ -413,12 +456,21 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
         (f.closingArrearsPaise / 100).toFixed(2),
         (f.closingAdvancePaise / 100).toFixed(2),
       ]),
+      [
+        "TOTAL",
+        "",
+        (displayTotals.totalBilledPaise / 100).toFixed(2),
+        (displayTotals.totalPenaltyPaise / 100).toFixed(2),
+        (displayTotals.totalCollectedPaise / 100).toFixed(2),
+        (displayTotals.totalPendingPaise / 100).toFixed(2),
+        (displayTotals.totalAdvancePaise / 100).toFixed(2),
+      ],
       [],
       ["Bank Balance (Rs)", (displayTotals.bankBalancePaise / 100).toFixed(2)],
       ["Cash Balance (Rs)", (displayTotals.cashBalancePaise / 100).toFixed(2)],
       ["Total Expenses (Rs)", (displayTotals.totalExpensesPaise / 100).toFixed(2)],
     ];
-    const csv = rows.map((r) => r.join(",")).join("\n");
+    const csv = `\uFEFF${rows.map((r) => r.map(escapeCsvCell).join(",")).join("\n")}`;
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -476,15 +528,17 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
             <>
               <button
                 type="button"
+                disabled={actionBusy || loading}
                 onClick={openOpeningBalancesModal}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
               >
                 {t("monthClose.setOpeningBalances")}
               </button>
               <button
                 type="button"
+                disabled={actionBusy || loading}
                 onClick={handleProposeClose}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
               >
                 <Lock className="h-3.5 w-3.5" />
                 {t("monthClose.proposeClose")}
@@ -493,20 +547,47 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
           )}
           {activeClosing?.status === "proposed" && (
             <>
+              {staleDiff && (
+                <div className="w-full rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200">
+                  <p className="font-bold">
+                    Snapshot changed after proposal — Reject/Cancel and re-propose before approving:
+                  </p>
+                  <div className="mt-1 grid gap-1 sm:grid-cols-2">
+                    <span>
+                      Collected: {formatCurrency(staleDiff.proposedTotals.totalCollectedPaise ?? 0, lang)} →{" "}
+                      <strong>{formatCurrency(staleDiff.freshTotals.totalCollectedPaise ?? 0, lang)}</strong>
+                    </span>
+                    <span>
+                      Pending: {formatCurrency(staleDiff.proposedTotals.totalPendingPaise ?? 0, lang)} →{" "}
+                      <strong>{formatCurrency(staleDiff.freshTotals.totalPendingPaise ?? 0, lang)}</strong>
+                    </span>
+                    <span>
+                      Bank: {formatCurrency(staleDiff.proposedTotals.bankBalancePaise ?? 0, lang)} →{" "}
+                      <strong>{formatCurrency(staleDiff.freshTotals.bankBalancePaise ?? 0, lang)}</strong>
+                    </span>
+                    <span>
+                      Cash: {formatCurrency(staleDiff.proposedTotals.cashBalancePaise ?? 0, lang)} →{" "}
+                      <strong>{formatCurrency(staleDiff.freshTotals.cashBalancePaise ?? 0, lang)}</strong>
+                    </span>
+                  </div>
+                </div>
+              )}
               {activeClosing.proposedBy !== user?.id && (
                 <>
                   <button
                     type="button"
+                    disabled={actionBusy || loading}
                     onClick={() => handleApproveClose(activeClosing.id)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     {t("monthClose.approveClose")}
                   </button>
                   <button
                     type="button"
+                    disabled={actionBusy || loading}
                     onClick={() => handleRejectClose(activeClosing.id)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
                   >
                     <XCircle className="h-3.5 w-3.5" />
                     {t("monthClose.rejectClose")}
@@ -516,8 +597,9 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
               {(activeClosing.proposedBy === user?.id || isChairman) && (
                 <button
                   type="button"
+                  disabled={actionBusy || loading}
                   onClick={() => handleCancelClose(activeClosing.id)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-200 px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-100"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-200 px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-300 disabled:opacity-50 dark:bg-slate-700 dark:text-slate-100"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   {t("monthClose.cancelClose")}

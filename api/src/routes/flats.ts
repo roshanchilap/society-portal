@@ -796,6 +796,15 @@ flatRoutes.post("/:id/assign", requireRole("chairman", "secretary"), async (c) =
     });
   }
 
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "flat.assign_resident",
+    entity: "flat",
+    entityId: flatId,
+    diff: { actorRole: auth.role, userId, role },
+  });
+
   return c.json({ ok: true, userId, role, validTo: body.validTo || null, tempPassword }, 201);
 });
 
@@ -867,6 +876,15 @@ flatRoutes.post("/:id/transfer", requireRole("chairman", "secretary"), async (c)
       intendedMobile,
       expiresAt,
       createdAt: now,
+    });
+
+    await writeAuditLog(db, {
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "flat.transfer",
+      entity: "flat",
+      entityId: flat.id,
+      diff: { actorRole: auth.role, flatNo: flat.flatNo, mode: "invite" },
     });
 
     return c.json({ ok: true, mode: "invite", code: rawCode, expiresAt }, 201);
@@ -946,6 +964,15 @@ flatRoutes.post("/:id/transfer", requireRole("chairman", "secretary"), async (c)
     note: body.note?.trim() || "Flat sale / ownership transfer",
   });
 
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "flat.transfer",
+    entity: "flat",
+    entityId: flat.id,
+    diff: { actorRole: auth.role, flatNo: flat.flatNo, mode: "assigned", newOwnerName: name },
+  });
+
   return c.json({ ok: true, mode: "assigned", userId, tempPassword }, 201);
 });
 
@@ -995,6 +1022,14 @@ flatRoutes.patch("/:id/members/:memberId", requireRole("chairman", "secretary"),
           ),
         );
     }
+    await writeAuditLog(db, {
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "flat.resident_remove",
+      entity: "society_member",
+      entityId: member.id,
+      diff: { actorRole: auth.role, flatId, role: member.role },
+    });
     return c.json({ ok: true, removed: true });
   }
 
@@ -1002,6 +1037,15 @@ flatRoutes.patch("/:id/members/:memberId", requireRole("chairman", "secretary"),
     .update(societyMembers)
     .set({ validTo: body.validTo ?? null })
     .where(eq(societyMembers.id, member.id));
+
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "flat.resident_update",
+    entity: "society_member",
+    entityId: member.id,
+    diff: { actorRole: auth.role, flatId, validTo: body.validTo ?? null },
+  });
 
   return c.json({ ok: true, validTo: body.validTo ?? null });
 });

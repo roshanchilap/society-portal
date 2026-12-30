@@ -82,6 +82,16 @@ expenseRoutes.post("/vendors", async (c) => {
   });
 
   const [created] = await db.select().from(vendors).where(eq(vendors.id, id)).limit(1);
+
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "vendor.create",
+    entity: "vendor",
+    entityId: id,
+    diff: { actorRole: auth.role, name: created.name, category: created.category },
+  });
+
   return c.json({ vendor: created }, 201);
 });
 
@@ -253,7 +263,7 @@ expenseRoutes.post(
       if (expense.status !== "approved") {
         return c.json({ error: "CONFLICT", message: "Only approved expenses can be marked paid" }, 409);
       }
-      await db.update(expenses).set({ status: "paid" }).where(eq(expenses.id, id));
+      await db.update(expenses).set({ status: "paid", paidAt: nowIso() }).where(eq(expenses.id, id));
       await writeAuditLog(db, {
         societyId: auth.societyId,
         userId: auth.sub,

@@ -19,6 +19,7 @@ export interface ReceiptData {
   flatNo: string;
   ownerName: string;
   period: string | null;
+  frozen?: boolean;
   items?: Array<{ description: string; amountPaise: number }>;
   society: {
     name: string;
@@ -117,7 +118,7 @@ export default function ReceiptModal({
             </div>
             <div className="font-bold tracking-wide">RECEIPT</div>
             <div>
-              Date: <b>{new Date(receipt.date).toLocaleDateString("en-IN")}</b>
+              Date: <b>{new Date(receipt.date).toLocaleDateString(getLocale(lang))}</b>
             </div>
           </div>
 

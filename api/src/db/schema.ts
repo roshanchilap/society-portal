@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   index,
   integer,
@@ -197,6 +198,7 @@ export const payments = sqliteTable(
     amountPaise: integer("amount_paise").notNull(),
     method: text("method").notNull().default("upi"), // upi | cash | cheque | bank
     utr: text("utr"),
+    bankTxnDate: text("bank_txn_date"),
     status: text("status").notNull().default("submitted"), // submitted | verified | rejected
     proofKey: text("proof_key"),
     submittedBy: text("submitted_by")
@@ -205,10 +207,16 @@ export const payments = sqliteTable(
     verifiedBy: text("verified_by").references(() => users.id),
     verifiedAt: text("verified_at"),
     receiptNo: text("receipt_no"),
+    receiptSnapshotJson: text("receipt_snapshot_json"),
     note: text("note"),
     createdAt: text("created_at").notNull(),
   },
-  (t) => [index("idx_payments_society_status").on(t.societyId, t.status)],
+  (t) => [
+    index("idx_payments_society_status").on(t.societyId, t.status),
+    uniqueIndex("uq_payments_active_utr")
+      .on(t.societyId, sql`lower(trim(${t.utr}))`)
+      .where(sql`${t.utr} IS NOT NULL AND trim(${t.utr}) != '' AND ${t.status} IN ('submitted', 'verified')`),
+  ],
 );
 
 export const paymentAllocations = sqliteTable(
@@ -456,6 +464,7 @@ export const expenses = sqliteTable(
       .references(() => users.id),
     approvedBy: text("approved_by").references(() => users.id),
     approvedAt: text("approved_at"),
+    paidAt: text("paid_at"),
     createdAt: text("created_at").notNull(),
   },
   (t) => [index("idx_expenses_society_status").on(t.societyId, t.status)],
@@ -619,6 +628,9 @@ export const bankTransactions = sqliteTable(
     uniqueIndex("uq_bank_txn_hash").on(t.societyId, t.lineHash),
     index("idx_bank_txn_import").on(t.societyId, t.importId),
     index("idx_bank_txn_status").on(t.societyId, t.matchStatus),
+    uniqueIndex("uq_bank_txn_matched_utr")
+      .on(t.societyId, sql`lower(trim(${t.utr}))`)
+      .where(sql`${t.utr} IS NOT NULL AND trim(${t.utr}) != '' AND ${t.matchStatus} = 'matched'`),
   ],
 );
 

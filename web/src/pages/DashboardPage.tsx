@@ -49,6 +49,7 @@ export default function DashboardPage() {
 
   const [bills, setBills] = useState<BillRow[]>([]);
   const [serverTotalDuePaise, setServerTotalDuePaise] = useState<number | null>(null);
+  const [serverUnpaidCount, setServerUnpaidCount] = useState<number | null>(null);
   const [notices, setNotices] = useState<NoticeRow[]>([]);
   const [complaints, setComplaints] = useState<ComplaintRow[]>([]);
   const [advanceCreditPaise, setAdvanceCreditPaise] = useState(0);
@@ -65,7 +66,7 @@ export default function DashboardPage() {
     Promise.all([
       isTenant
         ? Promise.resolve({ bills: [] as BillRow[], summary: undefined })
-        : apiRequest<{ bills: BillRow[]; summary?: { totalPendingPaise: number } }>("/billing/bills"),
+        : apiRequest<{ bills: BillRow[]; summary?: { totalPendingPaise: number; unpaidCount?: number } }>("/billing/bills"),
       apiRequest<{ notices: NoticeRow[] }>("/notices"),
       apiRequest<{ complaints: ComplaintRow[] }>("/complaints"),
       isTenant
@@ -78,6 +79,7 @@ export default function DashboardPage() {
         if (cancelled) return;
         setBills(b.bills);
         setServerTotalDuePaise(b.summary ? b.summary.totalPendingPaise : null);
+        setServerUnpaidCount(b.summary?.unpaidCount !== undefined ? b.summary.unpaidCount : null);
         setNotices(n.notices.filter((item) => !item.isExpired));
         setComplaints(c.complaints);
         setAdvanceCreditPaise(
@@ -157,7 +159,7 @@ export default function DashboardPage() {
               value={formatCurrency(totalDuePaise, lang)}
               hint={
                 advanceCreditPaise > 0
-                  ? `${formatNumber(activeBills.filter((b) => b.status !== "paid").length, lang)} ${t("billing.unpaid")} · ${t("dashboard.advanceCredit")}: ${formatCurrency(advanceCreditPaise, lang)}`
+                  ? `${formatNumber(serverUnpaidCount ?? activeBills.filter((b) => b.status !== "paid").length, lang)} ${t("billing.unpaid")} · ${t("dashboard.advanceCredit")}: ${formatCurrency(advanceCreditPaise, lang)}`
                   : t("dashboard.duesHint")
               }
               icon={IndianRupee}

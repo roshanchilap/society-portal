@@ -11,6 +11,7 @@ import { apiRequest } from "../api/client";
 import {
   autoDetectMapping,
   parseCsvMatrix,
+  parseIndianAmountPaise,
   transformMappedRows,
   type CsvColumnMapping,
   type ParsedBankRow,
@@ -20,6 +21,7 @@ import { useAuthStore } from "../store/authStore";
 import { useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 import ConfirmModal from "./ConfirmModal";
+import { Pagination, type PaginationMeta } from "./Pagination";
 import { EmptyState, inputCls, labelCls, StatusBadge } from "./ui";
 
 interface BankTxn {
@@ -75,6 +77,34 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
   const t = useT();
 
   const [txns, setTxns] = useState<BankTxn[]>([]);
+  const [page, setPage] = useState(1);
+  const [statusFilter, setStatusFilter] = useState<"all" | "unmatched" | "suggested" | "matched" | "ignored">("all");
+  const [pagination, setPagination] = useState<PaginationMeta | null>(null);
+  const [ignoreReasonChoice, setIgnoreReasonChoice] = useState<Record<string, string>>({});
+  const [debitTxns, setDebitTxns] = useState<
+    Array<{
+      id: string;
+      importId: string;
+      txnDate: string;
+      amountPaise: number;
+      narration: string;
+      matchStatus: string;
+      ignoreReason: string | null;
+    }>
+  >([]);
+  const [bankExpenses, setBankExpenses] = useState<
+    Array<{
+      id: string;
+      title: string;
+      category: string;
+      amountPaise: number;
+      expenseDate: string;
+      status: string;
+    }>
+  >([]);
+  const [snapshotBankBalancePaise, setSnapshotBankBalancePaise] = useState(0);
+  const [statementClosingRupees, setStatementClosingRupees] = useState("");
+  const [debitChoice, setDebitChoice] = useState<Record<string, string>>({});
   const [flats, setFlats] = useState<FlatSummary[]>([]);
   const [submittedNotInBank, setSubmittedNotInBank] = useState<SubmittedNotInBank[]>([]);
   const [imports, setImports] = useState<BankImportBatch[]>([]);
@@ -111,24 +141,46 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<BankImportBatch | null>(null);
 
-  async function loadQueue() {
+  async function loadQueue(nextPage = page, nextStatus = statusFilter) {
+    const params = new URLSearchParams({ page: String(nextPage), limit: "50" });
+    if (nextStatus !== "all") params.set("status", nextStatus);
     const [qRes, iRes] = await Promise.all([
       apiRequest<{
         transactions: BankTxn[];
+        pagination?: { page: number; limit: number; total: number; totalPages: number };
+        debitTransactions?: typeof debitTxns;
+        bankExpenses?: typeof bankExpenses;
+        snapshotBankBalancePaise?: number;
         flats: FlatSummary[];
         submittedNotInBank: SubmittedNotInBank[];
-      }>("/billing/reconciliation/queue"),
+      }>(`/billing/reconciliation/queue?${params.toString()}`),
       apiRequest<{ imports: BankImportBatch[] }>("/billing/reconciliation/imports"),
     ]);
-    setTxns(qRes.transactions);
+    // Sort unmatched and suggested first when viewing all
+    const statusOrder: Record<string, number> = { unmatched: 0, suggested: 1, matched: 2, ignored: 3 };
+    const sortedTxns = [...qRes.transactions].sort(
+      (a, b) => (statusOrder[a.matchStatus] ?? 9) - (statusOrder[b.matchStatus] ?? 9),
+    );
+    setTxns(sortedTxns);
+    if (qRes.pagination) {
+      setPagination({
+        ...qRes.pagination,
+        hasMore: qRes.pagination.page < qRes.pagination.totalPages,
+      });
+    } else {
+      setPagination(null);
+    }
+    setDebitTxns(qRes.debitTransactions ?? []);
+    setBankExpenses(qRes.bankExpenses ?? []);
+    setSnapshotBankBalancePaise(qRes.snapshotBankBalancePaise ?? 0);
     setFlats(qRes.flats);
     setSubmittedNotInBank(qRes.submittedNotInBank);
     setImports(iRes.imports);
   }
 
   useEffect(() => {
-    loadQueue().catch((err) => toast.error(err.message));
-  }, []);
+    loadQueue(page, statusFilter).catch((err) => toast.error(err.message));
+  }, [page, statusFilter]);
 
   async function handleFileSelect(file: File | undefined) {
     if (!file) return;
@@ -197,6 +249,11 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
         .filter((r) => r.direction === "credit")
         .reduce((s, r) => s + r.amountPaise, 0);
       setParsedRows(parsed);
+      const lastBal = [...parsed].reverse().find((r) => r.balanceStr)?.balanceStr;
+      if (lastBal) {
+        const paise = parseIndianAmountPaise(lastBal);
+        if (paise !== 0) setStatementClosingRupees((paise / 100).toFixed(2));
+      }
       setPreviewStats({
         ...res,
         totalCreditPaise,
@@ -236,13 +293,15 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
   }
 
   async function handleApprove(txn: BankTxn, explicitFlatId?: string) {
+    if (busy) return;
     const flatId = explicitFlatId || flatChoice[txn.id] || txn.suggestedFlatId || "";
     if (!flatId) {
       toast.error("Select a flat first");
       return;
     }
+    setBusy(true);
     try {
-      const res = await apiRequest<{ receiptNo: string }>(
+      await apiRequest<{ receiptNo: string }>(
         `/billing/reconciliation/transactions/${txn.id}/approve`,
         {
           method: "POST",
@@ -252,27 +311,76 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
       toast.success(t("recon.toastApproved"));
       await loadQueue();
       onUpdated();
-      onUpdated();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Approval failed");
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function handleIgnore(txn: BankTxn, reason: string) {
+  async function handleMatchDebit(txnId: string) {
+    if (busy) return;
+    const choice = debitChoice[txnId] || "";
+    if (!choice) {
+      toast.error("Select an expense or debit category first");
+      return;
+    }
+    setBusy(true);
+    try {
+      const payload = choice.startsWith("exp:")
+        ? { expenseId: choice.slice(4) }
+        : { category: choice };
+      await apiRequest(`/billing/reconciliation/transactions/${txnId}/match-debit`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      toast.success("Debit transaction reconciled");
+      await loadQueue();
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to match debit");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleIgnore(txn: BankTxn, reason?: string) {
+    if (busy) return;
+    setBusy(true);
     try {
       await apiRequest(`/billing/reconciliation/transactions/${txn.id}/ignore`, {
         method: "POST",
-        body: JSON.stringify({ reason }),
+        body: JSON.stringify({ reason: reason || ignoreReasonChoice[txn.id] || "other_income" }),
       });
       toast.success(t("recon.toastIgnored"));
       await loadQueue();
       onUpdated();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to ignore");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUnignore(txnId: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await apiRequest(`/billing/reconciliation/transactions/${txnId}/unignore`, {
+        method: "POST",
+      });
+      toast.success("Transaction restored to queue");
+      await loadQueue();
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to restore transaction");
+    } finally {
+      setBusy(false);
     }
   }
 
   async function handleBulkApprove() {
+    if (busy) return;
     const ids = readyToApprove.map((txn) => txn.id);
     setBusy(true);
     try {
@@ -300,7 +408,8 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
   }
 
   async function handleRollback() {
-    if (!rollbackTarget) return;
+    if (!rollbackTarget || busy) return;
+    setBusy(true);
     try {
       await apiRequest(`/billing/reconciliation/imports/${rollbackTarget.id}/rollback`, {
         method: "POST",
@@ -311,6 +420,8 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
       onUpdated();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Rollback failed");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -328,6 +439,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
   const unmatched = txns.filter(
     (t) => t.matchStatus === "unmatched" && !t.candidateFlatsJson,
   );
+  const ignoredTxns = txns.filter((t) => t.matchStatus === "ignored");
   const readyTotalPaise = readyToApprove.reduce((s, t) => s + t.amountPaise, 0);
 
   return (
@@ -463,6 +575,38 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
         )}
       </div>
 
+      {/* Queue Status Filter Tabs */}
+      <div className="flex flex-wrap items-center gap-2">
+        {(["all", "unmatched", "suggested", "matched", "ignored"] as const).map((st) => (
+          <button
+            key={st}
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setStatusFilter(st);
+              setPage(1);
+            }}
+            className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              statusFilter === st
+                ? "bg-indigo-600 text-white"
+                : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-800"
+            }`}
+          >
+            {t(
+              st === "all"
+                ? "recon.statusAll"
+                : st === "unmatched"
+                  ? "recon.statusUnmatched"
+                  : st === "suggested"
+                    ? "recon.statusSuggested"
+                    : st === "matched"
+                      ? "recon.statusMatched"
+                      : "recon.statusIgnored",
+            )}
+          </button>
+        ))}
+      </div>
+
       {/* 1. Ready to Approve */}
       <section className="space-y-3 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -471,8 +615,10 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
           </h3>
           {readyToApprove.length > 0 && (
             <button
+              type="button"
+              disabled={busy}
               onClick={() => setBulkConfirmOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
               {t("recon.approveSelected", { count: readyToApprove.length })}
@@ -507,14 +653,18 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                   </div>
                   <div className="flex items-center gap-2">
                     <button
+                      type="button"
+                      disabled={busy}
                       onClick={() => handleApprove(txn)}
-                      className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700"
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
                       {t("recon.approveRow")}
                     </button>
                     <button
-                      onClick={() => handleIgnore(txn, "other_income")}
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 font-semibold text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleIgnore(txn)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 font-semibold text-slate-600 hover:bg-slate-200 disabled:opacity-50 dark:bg-slate-800 dark:text-slate-300"
                     >
                       <XCircle className="h-3.5 w-3.5" />
                       {t("recon.ignoreRow")}
@@ -525,7 +675,44 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
             })}
           </div>
         )}
+        <Pagination pagination={pagination} onPageChange={(next) => setPage(next)} />
       </section>
+
+      {/* Ignored Credits with Unignore */}
+      {ignoredTxns.length > 0 && (
+        <section className="space-y-3 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            {t("recon.ignoredCredits")} ({ignoredTxns.length})
+          </h3>
+          <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
+            {ignoredTxns.map((it) => (
+              <div key={it.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {formatCurrency(it.amountPaise, lang)}
+                    </span>
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      {it.ignoreReason || "ignored"}
+                    </span>
+                    <span className="text-slate-400">{it.txnDate}</span>
+                  </div>
+                  <p className="truncate text-slate-500 dark:text-slate-400">{it.narration}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleUnignore(it.id)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-500/15 dark:text-indigo-300"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t("recon.unignore")}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* 2. Needs Decision & Unmatched */}
       <section className="space-y-3 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
@@ -579,14 +766,30 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                       ))}
                     </select>
                     <button
+                      type="button"
+                      disabled={busy}
                       onClick={() => handleApprove(t, selectedFlat)}
-                      className="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700"
+                      className="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                     >
                       Assign & Approve
                     </button>
+                    <select
+                      value={ignoreReasonChoice[t.id] || "other_income"}
+                      onChange={(e) =>
+                        setIgnoreReasonChoice((prev) => ({ ...prev, [t.id]: e.target.value }))
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    >
+                      <option value="other_income">Other Income</option>
+                      <option value="internal_transfer">Internal Transfer</option>
+                      <option value="duplicate_entry">Duplicate Entry</option>
+                      <option value="non_maintenance">Non-Maintenance</option>
+                    </select>
                     <button
-                      onClick={() => handleIgnore(t, "other_income")}
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 font-semibold text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleIgnore(t)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 font-semibold text-slate-600 hover:bg-slate-200 disabled:opacity-50 dark:bg-slate-800 dark:text-slate-300"
                     >
                       <XCircle className="h-3.5 w-3.5" />
                       Ignore
@@ -597,7 +800,140 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
             })}
           </div>
         )}
+        <Pagination pagination={pagination} onPageChange={(next) => setPage(next)} />
       </section>
+
+      {/* Ignored Credits with Unignore */}
+      {ignoredTxns.length > 0 && (
+        <section className="space-y-3 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            {t("recon.ignoredCredits")} ({ignoredTxns.length})
+          </h3>
+          <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
+            {ignoredTxns.map((it) => (
+              <div key={it.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {formatCurrency(it.amountPaise, lang)}
+                    </span>
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      {it.ignoreReason || "ignored"}
+                    </span>
+                    <span className="text-slate-400">{it.txnDate}</span>
+                  </div>
+                  <p className="truncate text-slate-500 dark:text-slate-400">{it.narration}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleUnignore(it.id)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-500/15 dark:text-indigo-300"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t("recon.unignore")}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Statement Closing vs Snapshot Bank Balance */}
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white p-4 text-xs shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
+        <div className="space-y-0.5">
+          <p className="font-bold text-slate-900 dark:text-white">
+            {t("recon.bankTally")}
+          </p>
+          <p className="text-slate-500 dark:text-slate-400">
+            Last Closed Snapshot Bank: <strong>{formatCurrency(snapshotBankBalancePaise, lang)}</strong>
+            {statementClosingRupees !== "" && Number.isFinite(Number(statementClosingRupees)) && (
+              <>
+                {" · "}Difference:{" "}
+                <strong
+                  className={
+                    Math.round(Number(statementClosingRupees) * 100) === snapshotBankBalancePaise
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-rose-600 dark:text-rose-400"
+                  }
+                >
+                  {formatCurrency(
+                    Math.round(Number(statementClosingRupees) * 100) - snapshotBankBalancePaise,
+                    lang,
+                  )}
+                </strong>
+              </>
+            )}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <label className="text-slate-500 dark:text-slate-400">Statement Closing (₹)</label>
+          <input
+            type="number"
+            step="0.01"
+            value={statementClosingRupees}
+            onChange={(e) => setStatementClosingRupees(e.target.value)}
+            placeholder="0.00"
+            className="w-32 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+          />
+        </div>
+      </section>
+
+      {/* Unmatched Debit Transactions (Expense Match / Bank Charges / Interest) */}
+      {debitTxns.filter((d) => d.matchStatus === "unmatched").length > 0 && (
+        <section className="space-y-3 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            {t("recon.debitTxns")} ({debitTxns.filter((d) => d.matchStatus === "unmatched").length})
+          </h3>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {debitTxns
+              .filter((d) => d.matchStatus === "unmatched")
+              .map((d) => (
+                <div
+                  key={d.id}
+                  className="flex flex-col gap-2 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-rose-600 dark:text-rose-400">
+                        -{formatCurrency(d.amountPaise, lang)}
+                      </span>
+                      <span className="text-slate-400">{d.txnDate}</span>
+                    </div>
+                    <p className="truncate text-slate-500 dark:text-slate-400">{d.narration}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={debitChoice[d.id] || ""}
+                      onChange={(e) =>
+                        setDebitChoice((prev) => ({ ...prev, [d.id]: e.target.value }))
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    >
+                      <option value="">Select expense or category...</option>
+                      <option value="bank_charge">Bank Charge</option>
+                      <option value="interest">Bank Interest / Debit</option>
+                      <option value="other">Other (Ignore)</option>
+                      {bankExpenses.map((e) => (
+                        <option key={e.id} value={`exp:${e.id}`}>
+                          Expense: {e.title} (₹{(e.amountPaise / 100).toFixed(0)} · {e.expenseDate})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleMatchDebit(d.id)}
+                      className="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {t("recon.confirm")}
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </div>
+        </section>
+      )}
 
       {/* 3. Submitted UTRs Not Seen in Bank */}
       {submittedNotInBank.length > 0 && (

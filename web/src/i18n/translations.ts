@@ -390,6 +390,16 @@ export const TRANSLATIONS = {
     "recon.toastApproved": "Bank match approved and receipt issued.",
     "recon.toastIgnored": "Transaction ignored.",
     "recon.toastRolledBack": "Bank import rolled back.",
+    "recon.statusAll": "All",
+    "recon.statusUnmatched": "Unmatched",
+    "recon.statusSuggested": "Suggested",
+    "recon.statusMatched": "Matched",
+    "recon.statusIgnored": "Ignored",
+    "recon.ignoredCredits": "Ignored Credits",
+    "recon.unignore": "Unignore",
+    "recon.debitTxns": "Unmatched Debit Transactions",
+    "recon.bankTally": "Bank Closing Balance Tally",
+    "recon.confirm": "Confirm",
 
     // Flats
     "flats.title": "Flats & Invites",
@@ -972,6 +982,16 @@ export const TRANSLATIONS = {
     "recon.toastApproved": "बँक व्यवहार मंजूर करून पावती तयार झाली.",
     "recon.toastIgnored": "व्यवहार दुर्लक्षित केला.",
     "recon.toastRolledBack": "बँक आयात मागे घेतले.",
+    "recon.statusAll": "सर्व",
+    "recon.statusUnmatched": "न जुळलेले",
+    "recon.statusSuggested": "सुचवलेले",
+    "recon.statusMatched": "जुळलेले",
+    "recon.statusIgnored": "दुर्लक्षित",
+    "recon.ignoredCredits": "दुर्लक्षित जमा व्यवहार",
+    "recon.unignore": "पुन्हा सक्रिय करा",
+    "recon.debitTxns": "न जुळलेले खर्च व्यवहार (डेबिट)",
+    "recon.bankTally": "बँक अखेरची शिल्लक ताळमेळ",
+    "recon.confirm": "निश्चित करा",
 
     // Flats
     "flats.title": "फ्लॅट्स व आमंत्रणे",

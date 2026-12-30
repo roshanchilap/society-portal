@@ -312,7 +312,7 @@ export async function transformMappedRows(
       const rawAmt = row[amtIdx] || "";
       const signedPaise = parseIndianAmountPaise(rawAmt);
       const flag = drCrIdx >= 0 ? (row[drCrIdx] || "").toLowerCase() : "";
-      if (signedPaise < 0 || /\b(dr|debit|withdraw)/.test(flag) || /\bdr\b/i.test(rawAmt)) {
+      if (signedPaise < 0 || /\b(dr|debit|withdraw)/.test(flag) || /(?:^|[^a-z])dr$/i.test(rawAmt.trim())) {
         direction = "debit";
         amountPaise = Math.abs(signedPaise);
       } else if (/\b(cr|credit|deposit)/.test(flag) || /\bcr\b/i.test(rawAmt) || signedPaise > 0) {

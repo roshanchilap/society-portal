@@ -514,6 +514,9 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
     (await req(`/api/expenses/${expCash.data.expense.id}/review`, "POST", chair2, { action: "mark_paid" })).status,
     200,
   );
+  sqlite
+    .prepare("UPDATE expenses SET paid_at = '2027-01-19T10:00:00.000Z' WHERE id IN (?, ?)")
+    .run(expBank.data.expense.id, expCash.data.expense.id);
 
   // Propose & approve 2027-01 month close -> check closing arrears, bank & cash balances
   const closeJan27 = await req("/api/billing/month-close/propose", "POST", treas2, {
@@ -634,7 +637,9 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
   assert.deepEqual(statuses, [200, 409]);
 
   // 3) Versioned recalculate marks v1 superseded and creates v2 approved
-  const recalc = await req(`/api/billing/month-close/${closeJan27.data.id}/recalculate`, "POST", chair2);
+  const recalc = await req(`/api/billing/month-close/${closeJan27.data.id}/recalculate`, "POST", chair2, {
+    reason: "Recalculate v2 test",
+  });
   assert.equal(recalc.status, 200);
   assert.equal(recalc.data.version, 2);
 
@@ -797,9 +802,9 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
     400,
   );
 
-  // No-open-bill reversal case (with explicit paymentMode: 'bank'): propose + approve ₹500 reversal for 2027-02 BEFORE 2027-02 bill exists
+  // No-open-bill reversal case (with explicit paymentMode: 'bank'): propose + approve ₹500 reversal on r102 (paid ₹2,000 in Dec) for 2027-02 BEFORE 2027-02 bill exists
   const revNoBill = await req("/api/billing/adjustments", "POST", treas3, {
-    flatId: "r101",
+    flatId: "r102",
     kind: "reversal",
     targetPeriod: "2026-12",
     openPeriod: "2027-02",
@@ -809,11 +814,10 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
   });
   assert.equal(revNoBill.status, 201);
   assert.equal((await req(`/api/billing/adjustments/${revNoBill.data.id}/approve`, "POST", chair3)).status, 200);
-  const flat3Pending = sqlite.prepare("SELECT advance_paise, pending_debit_paise FROM flats WHERE id = 'r101'").get();
-  assert.equal(flat3Pending.advance_paise, 0);
+  const flat3Pending = sqlite.prepare("SELECT advance_paise, pending_debit_paise FROM flats WHERE id = 'r102'").get();
   assert.equal(flat3Pending.pending_debit_paise, 50000);
 
-  // Generate 2027-02 bills: carries Jan ₹3,700 + pending debit ₹500 = ₹4,200 arrears + ₹1,800 base + ₹100 penalty = ₹6,100 due
+  // Generate 2027-02 bills: r101 carries Jan ₹3,700 + ₹1,800 base + ₹100 penalty = ₹5,600; r102 clears pending_debit_paise
   assert.equal(
     (
       await req("/api/billing/generate", "POST", chair3, {
@@ -823,10 +827,13 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
     ).status,
     201,
   );
-  const febBill3 = (await req("/api/billing/bills?period=2027-02", "GET", chair3)).data.bills.find((b) => b.flatNo === "101");
-  assert.equal(febBill3.arrearsPaise, 420000);
-  assert.equal(febBill3.totalPaise + febBill3.arrearsPaise + febBill3.interestPaise - febBill3.paidPaise, 610000);
-  const flat3Cleared = sqlite.prepare("SELECT pending_debit_paise FROM flats WHERE id = 'r101'").get();
+  const febBills3 = (await req("/api/billing/bills?period=2027-02", "GET", chair3)).data.bills;
+  const febBill3 = febBills3.find((b) => b.flatNo === "101");
+  const febBill3_102 = febBills3.find((b) => b.flatNo === "102");
+  assert.equal(febBill3.arrearsPaise, 370000);
+  assert.equal(febBill3.totalPaise + febBill3.arrearsPaise + febBill3.interestPaise - febBill3.paidPaise, 560000);
+  assert.ok(febBill3_102.arrearsPaise >= 50000);
+  const flat3Cleared = sqlite.prepare("SELECT pending_debit_paise FROM flats WHERE id = 'r102'").get();
   assert.equal(flat3Cleared.pending_debit_paise, 0);
 
   // 5) Skipped-month guard: Feb open -> Mar blocked (409 PREVIOUS_MONTH_OPEN), Treasurer cannot override, Chairman override succeeds + audited
@@ -1093,11 +1100,9 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
   // B9: Pending debit before bill generation shows up in livePreview closingArrearsPaise
   const revPendingMar = await req("/api/billing/adjustments", "POST", treas4, {
     flatId: "a104",
-    kind: "reversal",
-    targetPeriod: "2027-01",
+    kind: "debit_adjustment",
     openPeriod: "2027-03",
     amountPaise: 30000,
-    paymentMode: "bank",
     reason: "Pending debit before Mar bill",
   });
   assert.equal(revPendingMar.status, 201);
@@ -1215,4 +1220,225 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
   assert.deepEqual([ob1.status, ob2.status].sort(), [200, 409]);
   const p102Ob = sqlite.prepare("SELECT advance_paise FROM flats WHERE id = 'p102'").get();
   assert.equal(p102Ob.advance_paise, 50000);
+
+  // Stale snapshot test: propose 2027-01 close -> verify new payment -> approve fails 409 STALE_SNAPSHOT -> cancel + re-propose -> approve 200
+  const staleProp = await req("/api/billing/month-close/propose", "POST", treas5, { period: "2027-01" });
+  assert.equal(staleProp.status, 201);
+  const p5Bill = (await req("/api/billing/bills?period=2027-01", "GET", chair5)).data.bills.find(
+    (b) => b.flatNo === "102",
+  );
+  const latePay5 = await req("/api/billing/payments", "POST", treas5, {
+    flatId: "p102",
+    billId: p5Bill.id,
+    amountPaise: 50000,
+    method: "upi",
+    utr: "202701555102",
+  });
+  assert.equal(
+    (await req(`/api/billing/payments/${latePay5.data.payment.id}/verify`, "POST", chair5, { action: "verify" })).status,
+    200,
+  );
+  const staleApp = await req(`/api/billing/month-close/${staleProp.data.id}/approve`, "POST", chair5);
+  assert.equal(staleApp.status, 409);
+  assert.equal(staleApp.data.error, "STALE_SNAPSHOT");
+  assert.ok(staleApp.data.proposedTotals);
+  assert.ok(staleApp.data.freshTotals);
+
+  assert.equal((await req(`/api/billing/month-close/${staleProp.data.id}`, "DELETE", treas5)).status, 200);
+  const freshProp = await req("/api/billing/month-close/propose", "POST", treas5, { period: "2027-01" });
+  assert.equal(freshProp.status, 201);
+  assert.equal((await req(`/api/billing/month-close/${freshProp.data.id}/approve`, "POST", chair5)).status, 200);
+
+  // Recalculate 2026-12 blocked while 2027-01 is closed (409); recalculate 2027-01 without reason -> 400
+  assert.equal(
+    (await req(`/api/billing/month-close/${obProp.data.id}/recalculate`, "POST", chair5, { reason: "No reason" })).status,
+    409,
+  );
+  assert.equal((await req(`/api/billing/month-close/${freshProp.data.id}/recalculate`, "POST", chair5, {})).status, 400);
+
+  // Reopen 2027-01 first, then reopen 2026-12 opening baseline -> re-propose with same ₹500 + re-approve -> advance credited ONCE (50000, not 100000!)
+  assert.equal(
+    (await req(`/api/billing/month-close/${freshProp.data.id}/reopen`, "POST", chair5, { reason: "Reopen Jan" })).status,
+    200,
+  );
+  assert.equal(
+    (await req(`/api/billing/month-close/${obProp.data.id}/reopen`, "POST", chair5, { reason: "Reopen Dec OB" })).status,
+    200,
+  );
+  const obReProp = await req("/api/billing/opening-balances/propose", "POST", treas5, {
+    period: "2026-12",
+    bankBalancePaise: 10000,
+    cashBalancePaise: 5000,
+    rows: [{ flatId: "p102", advancePaise: 50000 }],
+  });
+  assert.equal(obReProp.status, 201);
+  assert.equal((await req(`/api/billing/month-close/${obReProp.data.id}/approve`, "POST", chair5)).status, 200);
+  const p102AfterReApprove = sqlite.prepare("SELECT advance_paise FROM flats WHERE id = 'p102'").get();
+  assert.equal(p102AfterReApprove.advance_paise, 50000);
+
+  // Task 8 tests:
+  // 1) Repeat reversal exceeding original verified payment blocked (409)
+  // p102 has ₹500 verified payment in 2027-01 (latePay5). Reversing ₹300 succeeds, second ₹300 exceeds ₹500 -> 409!
+  const revCap1 = await req("/api/billing/adjustments", "POST", treas5, {
+    flatId: "p102",
+    kind: "reversal",
+    targetPeriod: "2027-01",
+    openPeriod: "2027-01",
+    originalPaymentId: latePay5.data.payment.id,
+    amountPaise: 30000,
+    reason: "Partial reversal 1",
+  });
+  assert.equal(revCap1.status, 201);
+  const revCap2Blocked = await req("/api/billing/adjustments", "POST", treas5, {
+    flatId: "p102",
+    kind: "reversal",
+    targetPeriod: "2027-01",
+    openPeriod: "2027-01",
+    originalPaymentId: latePay5.data.payment.id,
+    amountPaise: 30000,
+    reason: "Exceeds original ₹500 payment",
+  });
+  assert.equal(revCap2Blocked.status, 409);
+
+  // 2) Debit adjustment on rolled_over bill lands in pendingDebitPaise, not on rolled bill
+  sqlite.exec("UPDATE bills SET status = 'rolled_over' WHERE flat_id = 'p101' AND period = '2027-01';");
+  const debRolled = await req("/api/billing/adjustments", "POST", treas5, {
+    flatId: "p101",
+    kind: "debit_adjustment",
+    openPeriod: "2027-01",
+    amountPaise: 25000,
+    reason: "Debit on rolled bill goes to pendingDebit",
+  });
+  assert.equal(debRolled.status, 201);
+  assert.equal((await req(`/api/billing/adjustments/${debRolled.data.id}/approve`, "POST", chair5)).status, 200);
+  assert.equal(sqlite.prepare("SELECT pending_debit_paise FROM flats WHERE id = 'p101'").get().pending_debit_paise, 25000);
+
+  // 3) Deleted flat payment: totals.totalCollectedPaise still equals sum of flatSnapshots.collectedPaise
+  sqlite.exec(`
+    INSERT INTO flats (id, society_id, flat_no, floor, type, area_sqft, deleted_at) VALUES ('p-del', 'soc5', '999', 9, '1BHK', 500, '${now}');
+    INSERT INTO payments (id, society_id, flat_id, amount_paise, method, status, submitted_by, verified_by, verified_at, created_at)
+    VALUES ('pay-del', 'soc5', 'p-del', 10000, 'upi', 'verified', 'u5-chair', 'u5-treas', '2027-01-10T10:00:00.000Z', '${now}');
+  `);
+  const mcDel = await req("/api/billing/month-close?period=2027-01", "GET", chair5);
+  const lpDel = mcDel.data.livePreview;
+  assert.equal(
+    lpDel.totals.totalCollectedPaise,
+    lpDel.flatSnapshots.reduce((s, f) => s + f.collectedPaise, 0),
+  );
+
+  // Task 9 tests: Verify-then-reject blocked (409), concurrent verify+reject & concurrent reverse+reverse
+  const racePay = await req("/api/billing/payments", "POST", treas5, {
+    flatId: "p102",
+    billId: p5Bill.id,
+    amountPaise: 10000,
+    method: "upi",
+    utr: "202701888102",
+  });
+  assert.equal(racePay.status, 201);
+  const racePayId = racePay.data.payment.id;
+  const [vr1, vr2] = await Promise.all([
+    req(`/api/billing/payments/${racePayId}/verify`, "POST", chair5, { action: "verify" }),
+    req(`/api/billing/payments/${racePayId}/verify`, "POST", chair5, { action: "reject", note: "Race" }),
+  ]);
+  assert.deepEqual([vr1.status, vr2.status].sort(), [200, 409]);
+
+  // Verify-then-reject on a fresh payment -> 409 and status stays verified
+  const vtrPay = await req("/api/billing/payments", "POST", treas5, {
+    flatId: "p102",
+    billId: p5Bill.id,
+    amountPaise: 10000,
+    method: "upi",
+    utr: "202701888103",
+  });
+  assert.equal(vtrPay.status, 201);
+  const vtrId = vtrPay.data.payment.id;
+  assert.equal(
+    (await req(`/api/billing/payments/${vtrId}/verify`, "POST", chair5, { action: "verify" })).status,
+    200,
+  );
+  assert.equal(
+    (await req(`/api/billing/payments/${vtrId}/verify`, "POST", chair5, { action: "reject", note: "Late reject" })).status,
+    409,
+  );
+  assert.equal(sqlite.prepare("SELECT status FROM payments WHERE id = ?").get(vtrId).status, "verified");
+
+  // Concurrent reverse + reverse -> one 200, one 409
+  const [rv1, rv2] = await Promise.all([
+    req(`/api/billing/payments/${vtrId}/reverse`, "POST", treas5, { reason: "Concurrent rev 1" }),
+    req(`/api/billing/payments/${vtrId}/reverse`, "POST", treas5, { reason: "Concurrent rev 2" }),
+  ]);
+  assert.deepEqual([rv1.status, rv2.status].sort(), [200, 409]);
+
+  // Task 11 test: Frozen receipt snapshot — later payment does NOT change old receipt reprint
+  sqlite.exec(`
+    INSERT INTO flats (id, society_id, flat_no, floor, type, area_sqft) VALUES ('p103', 'soc5', '103', 1, '1BHK', 650);
+    INSERT INTO bills (id, society_id, flat_id, period, bill_no, total_paise, arrears_paise, interest_paise, paid_paise, due_date, status, created_by, created_at)
+    VALUES ('bill-p103', 'soc5', 'p103', '2027-02', '2027-02-103', 180000, 0, 0, 0, '2027-02-28', 'issued', 'u5-treas', '${now}');
+  `);
+  const fp1 = await req("/api/billing/payments", "POST", treas5, {
+    flatId: "p103",
+    billId: "bill-p103",
+    amountPaise: 100000,
+    method: "upi",
+    utr: "202702103001",
+  });
+  const fp1Id = fp1.data.payment.id;
+  assert.equal(
+    (await req(`/api/billing/payments/${fp1Id}/verify`, "POST", chair5, { action: "verify" })).status,
+    200,
+  );
+  const rcpt1Before = (await req(`/api/billing/payments/${fp1Id}/receipt`, "GET", chair5)).data.receipt;
+  assert.equal(rcpt1Before.balanceRemainingPaise, 80000);
+
+  // Second payment settles remaining ₹800
+  const fp2 = await req("/api/billing/payments", "POST", treas5, {
+    flatId: "p103",
+    billId: "bill-p103",
+    amountPaise: 80000,
+    method: "upi",
+    utr: "202702103002",
+  });
+  assert.equal(
+    (await req(`/api/billing/payments/${fp2.data.payment.id}/verify`, "POST", chair5, { action: "verify" })).status,
+    200,
+  );
+  const rcpt1After = (await req(`/api/billing/payments/${fp1Id}/receipt`, "GET", chair5)).data.receipt;
+  assert.equal(rcpt1After.balanceRemainingPaise, 80000);
+  assert.equal(rcpt1After.billPaidPaise, 100000);
+
+  // Task 12 tests:
+  // 1) Duplicate UTR submit returns 409 (not 500)
+  const dupSub = await req("/api/billing/payments", "POST", treas5, {
+    flatId: "p103",
+    billId: "bill-p103",
+    amountPaise: 50000,
+    method: "upi",
+    utr: "202702103002",
+  });
+  assert.equal(dupSub.status, 409);
+
+  // 2) Manual penalty double-click does not stack (409 on second)
+  sqlite.exec(`
+    INSERT INTO bills (id, society_id, flat_id, period, bill_no, total_paise, arrears_paise, interest_paise, paid_paise, due_date, status, created_by, created_at)
+    VALUES ('bill-p103-pen', 'soc5', 'p103', '2027-03', '2027-03-103', 180000, 0, 0, 0, '2027-03-31', 'issued', 'u5-treas', '${now}');
+  `);
+  const [pen1, pen2] = await Promise.all([
+    req("/api/billing/bills/bill-p103-pen/adjust", "POST", treas5, { penaltyDeltaPaise: 10000, reason: "Late" }),
+    req("/api/billing/bills/bill-p103-pen/adjust", "POST", treas5, { penaltyDeltaPaise: 10000, reason: "Late" }),
+  ]);
+  assert.deepEqual([pen1.status, pen2.status].sort(), [200, 409]);
+
+  // 3) GET /bills returns server unpaidCount
+  const billsSummary = (await req("/api/billing/bills", "GET", chair5)).data.summary;
+  assert.equal(typeof billsSummary.unpaidCount, "number");
+
+  // 4) Expense paidAt used in snapshot (approved in 2027-01, paid in 2027-02 -> deducts in 2027-02!)
+  sqlite.exec(`
+    INSERT INTO expenses (id, society_id, title, category, amount_paise, payment_mode, expense_date, status, proposed_by, paid_at, created_at)
+    VALUES ('exp-paidat', 'soc5', 'Feb Paid Exp', 'repairs', 40000, 'bank', '2027-01-25', 'paid', 'u5-treas', '2027-02-02T10:00:00.000Z', '${now}');
+  `);
+  const mcJanExp = (await req("/api/billing/month-close?period=2027-01", "GET", chair5)).data.livePreview;
+  const mcFebExp = (await req("/api/billing/month-close?period=2027-02", "GET", chair5)).data.livePreview;
+  assert.equal(mcJanExp.totals.totalExpensesPaise, 0);
+  assert.equal(mcFebExp.totals.totalExpensesPaise, 40000);
 });

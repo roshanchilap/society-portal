@@ -3,10 +3,13 @@ import type { BatchItem } from "drizzle-orm/batch";
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import { Hono } from "hono";
 import {
+  auditLog,
   bankImports,
   bankTransactions,
   bills,
+  expenses,
   flats,
+  monthClosings,
   payerMappings,
   payments,
   societies,
@@ -71,6 +74,12 @@ function normalizePayerKey(raw: string | null | undefined): string | null {
   // Do not treat bare 10-digit contact numbers as payer keys
   if (/^[6-9]\d{9}$/.test(s)) return null;
   return s;
+}
+
+function extractServerPayerKey(narration: string): string | null {
+  const vpaMatch = narration.match(/\b([a-z0-9._-]+@[a-z0-9]+)\b/i);
+  if (!vpaMatch) return null;
+  return normalizePayerKey(vpaMatch[1]);
 }
 
 async function sha256Hex(input: string): Promise<string> {
@@ -286,112 +295,157 @@ async function approveSingleTransaction(
     }
   }
 
-  // A1: Claim-first conditional update unmatched/suggested -> matched
-  const now = nowIso();
-  const [claimed] = await db
-    .update(bankTransactions)
-    .set({
-      matchStatus: "matched",
-      matchedFlatId: flatId,
-      matchedBy: actorUserId,
-      matchedAt: now,
-    })
-    .where(
-      and(
-        eq(bankTransactions.societyId, societyId),
-        eq(bankTransactions.id, txn.id),
-        inArray(bankTransactions.matchStatus, ["unmatched", "suggested"]),
-      ),
-    )
-    .returning({ id: bankTransactions.id });
+  // A1: Everything precomputed and executed in ONE atomic db.batch (no partial writes, no catch-rollback)
+  const paymentId = submittedPayment ? submittedPayment.id : newId();
+  const normPayer = normalizePayerKey(txn.payerKey);
 
-  if (!claimed) {
-    throw Object.assign(new Error("Transaction already matched or ignored"), { status: 409 });
-  }
+  const { receiptNo } = await verifyAndAllocatePayment(db, {
+    societyId,
+    paymentId,
+    flatId,
+    amountPaise: submittedPayment ? submittedPayment.amountPaise : txn.amountPaise,
+    verifiedBy: actorUserId,
+    skipPaymentClaim: !submittedPayment,
+    onContentionCheck: async () => {
+      const [tCheck] = await db
+        .select({ matchStatus: bankTransactions.matchStatus })
+        .from(bankTransactions)
+        .where(eq(bankTransactions.id, txn.id))
+        .limit(1);
+      const [impCheck] = await db
+        .select({ status: bankImports.status })
+        .from(bankImports)
+        .where(eq(bankImports.id, txn.importId))
+        .limit(1);
+      if (
+        !impCheck ||
+        impCheck.status !== "applied" ||
+        !tCheck ||
+        (tCheck.matchStatus !== "unmatched" && tCheck.matchStatus !== "suggested")
+      ) {
+        throw Object.assign(new Error("Transaction already matched, ignored, or import rolled back"), {
+          status: 409,
+        });
+      }
+    },
+    buildPreOps: ({ receiptNo: rNo, now: ts }) => {
+      const preOps: BatchItem<"sqlite">[] = [];
+      if (!submittedPayment) {
+        preOps.push(
+          db.insert(payments).values({
+            id: paymentId,
+            societyId,
+            flatId,
+            billId: null,
+            amountPaise: txn.amountPaise,
+            method: inferMethodFromNarration(txn.narration),
+            utr: cleanUtr,
+            bankTxnDate: txn.txnDate,
+            status: "verified",
+            submittedBy: actorUserId,
+            verifiedBy: actorUserId,
+            verifiedAt: ts,
+            receiptNo: rNo,
+            note: `Bank statement match (${txn.txnDate})`,
+            createdAt: ts,
+          }),
+        );
+      } else {
+        preOps.push(
+          db
+            .update(payments)
+            .set({ bankTxnDate: txn.txnDate })
+            .where(eq(payments.id, paymentId)),
+        );
+      }
+      preOps.push(
+        db
+          .update(bankTransactions)
+          .set({
+            matchStatus: "matched",
+            matchedFlatId: flatId,
+            matchedPaymentId: paymentId,
+            matchedBy: actorUserId,
+            matchedAt: ts,
+          })
+          .where(
+            and(
+              eq(bankTransactions.societyId, societyId),
+              eq(bankTransactions.id, txn.id),
+              inArray(bankTransactions.matchStatus, ["unmatched", "suggested"]),
+            ),
+          ),
+        db
+          .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
+          .from(societies)
+          .where(eq(societies.id, societyId)) as unknown as BatchItem<"sqlite">,
+      );
+      return preOps;
+    },
+    buildPostOps: ({ receiptNo: rNo, allocatedPaise, advanceAddedPaise, now: ts }) => {
+      const postOps: BatchItem<"sqlite">[] = [
+        db
+          .update(bankImports)
+          .set({ rowsMatched: sql`${bankImports.rowsMatched} + 1` })
+          .where(
+            and(
+              eq(bankImports.societyId, societyId),
+              eq(bankImports.id, txn.importId),
+              eq(bankImports.status, "applied"),
+            ),
+          ),
+        db
+          .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
+          .from(societies)
+          .where(eq(societies.id, societyId)) as unknown as BatchItem<"sqlite">,
+        db.insert(auditLog).values({
+          id: newId(),
+          societyId,
+          userId: actorUserId,
+          action: "reconciliation.approve",
+          entity: "bank_transaction",
+          entityId: txn.id,
+          diffJson: JSON.stringify({
+            flatId,
+            flatNo: flat.flatNo,
+            paymentId,
+            linkedSubmitted: Boolean(submittedPayment),
+            receiptNo: rNo,
+            utr: cleanUtr,
+            txnDate: txn.txnDate,
+            amountPaise: txn.amountPaise,
+            allocatedPaise,
+            advanceAddedPaise,
+          }),
+          createdAt: ts,
+        }),
+      ];
+      if (normPayer) {
+        postOps.push(
+          db
+            .insert(payerMappings)
+            .values({
+              id: newId(),
+              societyId,
+              payerKey: normPayer,
+              flatId,
+              confirmedCount: 1,
+              lastSeenAt: ts,
+            })
+            .onConflictDoUpdate({
+              target: [payerMappings.societyId, payerMappings.payerKey, payerMappings.flatId],
+              set: {
+                confirmedCount: sql`${payerMappings.confirmedCount} + 1`,
+                lastSeenAt: ts,
+              },
+            }),
+        );
+      }
+      return postOps;
+    },
+  });
 
-  let createdNewPayment = false;
-  let paymentId: string;
-  try {
-    if (submittedPayment) {
-      paymentId = submittedPayment.id;
-    } else {
-      paymentId = newId();
-      createdNewPayment = true;
-      await db.insert(payments).values({
-        id: paymentId,
-        societyId,
-        flatId,
-        billId: null,
-        amountPaise: txn.amountPaise,
-        method: inferMethodFromNarration(txn.narration),
-        utr: cleanUtr,
-        status: "submitted",
-        submittedBy: actorUserId,
-        note: `Bank statement match (${txn.txnDate})`,
-        createdAt: now,
-      });
-    }
-
-    const { receiptNo, allocatedPaise, advanceAddedPaise } = await verifyAndAllocatePayment(db, {
-      societyId,
-      paymentId,
-      flatId,
-      amountPaise: submittedPayment ? submittedPayment.amountPaise : txn.amountPaise,
-      verifiedBy: actorUserId,
-    });
-
-    await db
-      .update(bankTransactions)
-      .set({ matchedPaymentId: paymentId })
-      .where(and(eq(bankTransactions.societyId, societyId), eq(bankTransactions.id, txn.id)));
-
-    // Single rowsMatched increment (duplicate removed)
-    await db
-      .update(bankImports)
-      .set({ rowsMatched: sql`${bankImports.rowsMatched} + 1` })
-      .where(and(eq(bankImports.societyId, societyId), eq(bankImports.id, txn.importId)));
-
-    await upsertPayerMapping(db, societyId, txn.payerKey, flatId);
-
-    await writeAuditLog(db, {
-      societyId,
-      userId: actorUserId,
-      action: "reconciliation.approve",
-      entity: "bank_transaction",
-      entityId: txn.id,
-      diff: {
-        flatId,
-        flatNo: flat.flatNo,
-        paymentId,
-        linkedSubmitted: Boolean(submittedPayment),
-        receiptNo,
-        utr: cleanUtr,
-        txnDate: txn.txnDate,
-        amountPaise: txn.amountPaise,
-        allocatedPaise,
-        advanceAddedPaise,
-      },
-    });
-
-    return { paymentId, receiptNo };
-  } catch (err) {
-    // Revert claim cleanly if downstream verification/insert failed
-    if (createdNewPayment) {
-      await db.delete(payments).where(eq(payments.id, paymentId!)).catch(() => {});
-    }
-    await db
-      .update(bankTransactions)
-      .set({
-        matchStatus: txn.matchStatus,
-        matchedFlatId: null,
-        matchedPaymentId: null,
-        matchedBy: null,
-        matchedAt: null,
-      })
-      .where(eq(bankTransactions.id, txn.id))
-      .catch(() => {});
-    throw err;
-  }
+  return { paymentId, receiptNo };
 }
 
 reconciliationRoutes.get("/mapping", async (c) => {
@@ -440,46 +494,25 @@ reconciliationRoutes.put("/mapping", async (c) => {
   return c.json({ ok: true, mapping: body.mapping });
 });
 
-/** Privacy-safe preview: accepts { hashes: string[] } (never requires full statement rows). */
+/** Privacy-safe preview: strictly accepts { hashes: string[] } ONLY (never full statement rows). */
 reconciliationRoutes.post("/preview", async (c) => {
   const auth = c.get("auth");
-  const body = await c.req.json<{ hashes?: string[]; rows?: ParsedBankRowInput[] }>();
+  const body = await c.req.json<{ hashes?: string[] }>();
 
-  let hashes: string[] = [];
-  let totalCreditPaise = 0;
-  let periodFrom = "";
-  let periodTo = "";
-
-  if (Array.isArray(body.hashes) && body.hashes.length > 0) {
-    if (body.hashes.length > MAX_IMPORT_ROWS) {
-      return c.json(
-        { error: "PAYLOAD_TOO_LARGE", message: `Maximum ${MAX_IMPORT_ROWS} rows per upload` },
-        413,
-      );
-    }
-    hashes = body.hashes.filter((h): h is string => typeof h === "string" && h.length > 0 && h.length <= 128);
-  } else if (Array.isArray(body.rows) && body.rows.length > 0) {
-    if (body.rows.length > MAX_IMPORT_ROWS) {
-      return c.json(
-        { error: "PAYLOAD_TOO_LARGE", message: `Maximum ${MAX_IMPORT_ROWS} rows per upload` },
-        413,
-      );
-    }
-    const occ = new Map<string, number>();
-    for (const r of body.rows) {
-      if (!isValidCalendarDate(r.txnDate) || !Number.isSafeInteger(r.amountPaise) || r.amountPaise <= 0) {
-        continue;
-      }
-      const cleanUtr = cleanUtrValue(r.utr);
-      const baseKey = `${r.txnDate}|${r.amountPaise}|${r.direction}|${(cleanUtr ?? "").toLowerCase()}|${normalizeNarration(r.narration)}`;
-      const countIdx = (occ.get(baseKey) ?? 0) + 1;
-      occ.set(baseKey, countIdx);
-      hashes.push(await computeServerLineHash(auth.societyId, { ...r, utr: cleanUtr }, countIdx));
-      if (!periodFrom || r.txnDate < periodFrom) periodFrom = r.txnDate;
-      if (!periodTo || r.txnDate > periodTo) periodTo = r.txnDate;
-    }
-  } else {
-    return c.json({ error: "BAD_REQUEST", message: "No hashes provided" }, 400);
+  if (!Array.isArray(body.hashes) || body.hashes.length === 0) {
+    return c.json({ error: "BAD_REQUEST", message: "hashes array required (full rows not accepted)" }, 400);
+  }
+  if (body.hashes.length > MAX_IMPORT_ROWS) {
+    return c.json(
+      { error: "PAYLOAD_TOO_LARGE", message: `Maximum ${MAX_IMPORT_ROWS} rows per upload` },
+      413,
+    );
+  }
+  const hashes = body.hashes.filter(
+    (h): h is string => typeof h === "string" && h.length > 0 && h.length <= 128,
+  );
+  if (hashes.length === 0) {
+    return c.json({ error: "BAD_REQUEST", message: "No valid hashes provided" }, 400);
   }
 
   const db = drizzle(c.env.DB);
@@ -509,21 +542,10 @@ reconciliationRoutes.post("/preview", async (c) => {
     }
   }
 
-  if (Array.isArray(body.rows) && body.rows.length > 0) {
-    for (let i = 0; i < Math.min(hashes.length, body.rows.length); i++) {
-      if (!existingSet.has(hashes[i]) && body.rows[i].direction === "credit") {
-        totalCreditPaise += Number(body.rows[i].amountPaise || 0);
-      }
-    }
-  }
-
   return c.json({
     rowsTotal: hashes.length,
     rowsNew,
     rowsDuplicate,
-    totalCreditPaise,
-    periodFrom,
-    periodTo,
   });
 });
 
@@ -594,7 +616,7 @@ reconciliationRoutes.post("/import", async (c) => {
       direction: r.direction,
       narration: narrFinal,
       utr: cleanUtr,
-      payerKey: normalizePayerKey(r.payerKey),
+      payerKey: extractServerPayerKey(narrFinal),
       lineHash: serverHash,
     });
   }
@@ -710,7 +732,7 @@ reconciliationRoutes.post("/import", async (c) => {
 
     const toInsert = newRows.map((r) => {
       if (r.direction === "debit") {
-        // C8: Minimal fields stored for debit rows
+        // C8: Minimal fields stored for debit rows; unmatched so treasurer/chairman can match to expenses or categorize
         return {
           id: newId(),
           societyId: auth.societyId,
@@ -722,12 +744,12 @@ reconciliationRoutes.post("/import", async (c) => {
           utr: null,
           payerKey: null,
           lineHash: r.lineHash,
-          matchStatus: "ignored",
+          matchStatus: "unmatched",
           matchConfidence: "none",
           suggestedFlatId: null,
           suggestedPaymentId: null,
           candidateFlatsJson: null,
-          ignoreReason: "debit_txn",
+          ignoreReason: null,
           createdAt: now,
         };
       }
@@ -984,49 +1006,106 @@ reconciliationRoutes.get("/queue", async (c) => {
     .limit(limit)
     .offset(offset);
 
-  // Full-DB check for submittedNotInBank (no 300 truncation)
-  const [societyFlats, openBills, submittedPayments, allBankRefs] = await Promise.all([
-    db
-      .select({ id: flats.id, flatNo: flats.flatNo, advancePaise: flats.advancePaise })
-      .from(flats)
-      .where(and(eq(flats.societyId, auth.societyId), isNull(flats.deletedAt)))
-      .orderBy(flats.flatNo),
-    db
-      .select({
-        flatId: bills.flatId,
-        totalPaise: bills.totalPaise,
-        arrearsPaise: bills.arrearsPaise,
-        interestPaise: bills.interestPaise,
-        paidPaise: bills.paidPaise,
-      })
-      .from(bills)
-      .where(
-        and(
-          eq(bills.societyId, auth.societyId),
-          inArray(bills.status, ["issued", "part_paid", "overdue"]),
+  // Full-DB check for submittedNotInBank (no 300 truncation) + debit queue + bank expenses
+  const [societyFlats, openBills, submittedPayments, allBankRefs, debitTxns, bankExpenses, latestClosed] =
+    await Promise.all([
+      db
+        .select({ id: flats.id, flatNo: flats.flatNo, advancePaise: flats.advancePaise })
+        .from(flats)
+        .where(and(eq(flats.societyId, auth.societyId), isNull(flats.deletedAt)))
+        .orderBy(flats.flatNo),
+      db
+        .select({
+          flatId: bills.flatId,
+          totalPaise: bills.totalPaise,
+          arrearsPaise: bills.arrearsPaise,
+          interestPaise: bills.interestPaise,
+          paidPaise: bills.paidPaise,
+        })
+        .from(bills)
+        .where(
+          and(
+            eq(bills.societyId, auth.societyId),
+            inArray(bills.status, ["issued", "part_paid", "overdue"]),
+          ),
         ),
-      ),
-    db
-      .select({
-        id: payments.id,
-        flatId: payments.flatId,
-        flatNo: flats.flatNo,
-        amountPaise: payments.amountPaise,
-        utr: payments.utr,
-        createdAt: payments.createdAt,
-      })
-      .from(payments)
-      .innerJoin(flats, eq(payments.flatId, flats.id))
-      .where(and(eq(payments.societyId, auth.societyId), eq(payments.status, "submitted")))
-      .orderBy(desc(payments.createdAt)),
-    db
-      .select({
-        matchedPaymentId: bankTransactions.matchedPaymentId,
-        utr: bankTransactions.utr,
-      })
-      .from(bankTransactions)
-      .where(and(eq(bankTransactions.societyId, auth.societyId), eq(bankTransactions.direction, "credit"))),
-  ]);
+      db
+        .select({
+          id: payments.id,
+          flatId: payments.flatId,
+          flatNo: flats.flatNo,
+          amountPaise: payments.amountPaise,
+          utr: payments.utr,
+          createdAt: payments.createdAt,
+        })
+        .from(payments)
+        .innerJoin(flats, eq(payments.flatId, flats.id))
+        .where(and(eq(payments.societyId, auth.societyId), eq(payments.status, "submitted")))
+        .orderBy(desc(payments.createdAt)),
+      db
+        .select({
+          matchedPaymentId: bankTransactions.matchedPaymentId,
+          utr: bankTransactions.utr,
+        })
+        .from(bankTransactions)
+        .where(and(eq(bankTransactions.societyId, auth.societyId), eq(bankTransactions.direction, "credit"))),
+      db
+        .select({
+          id: bankTransactions.id,
+          importId: bankTransactions.importId,
+          txnDate: bankTransactions.txnDate,
+          amountPaise: bankTransactions.amountPaise,
+          direction: bankTransactions.direction,
+          narration: bankTransactions.narration,
+          matchStatus: bankTransactions.matchStatus,
+          ignoreReason: bankTransactions.ignoreReason,
+        })
+        .from(bankTransactions)
+        .where(
+          and(
+            eq(bankTransactions.societyId, auth.societyId),
+            eq(bankTransactions.direction, "debit"),
+            ...(importId ? [eq(bankTransactions.importId, importId)] : []),
+          ),
+        )
+        .orderBy(desc(bankTransactions.txnDate), desc(bankTransactions.createdAt))
+        .limit(100),
+      db
+        .select({
+          id: expenses.id,
+          title: expenses.title,
+          category: expenses.category,
+          amountPaise: expenses.amountPaise,
+          expenseDate: expenses.expenseDate,
+          status: expenses.status,
+        })
+        .from(expenses)
+        .where(
+          and(
+            eq(expenses.societyId, auth.societyId),
+            eq(expenses.paymentMode, "bank"),
+            inArray(expenses.status, ["approved", "paid"]),
+          ),
+        )
+        .orderBy(desc(expenses.expenseDate))
+        .limit(100),
+      db
+        .select({ totalsJson: monthClosings.totalsJson, period: monthClosings.period })
+        .from(monthClosings)
+        .where(and(eq(monthClosings.societyId, auth.societyId), eq(monthClosings.status, "approved")))
+        .orderBy(desc(monthClosings.period))
+        .limit(1),
+    ]);
+
+  let snapshotBankBalancePaise = 0;
+  if (latestClosed[0]) {
+    try {
+      const parsed = JSON.parse(latestClosed[0].totalsJson) as { bankBalancePaise?: number };
+      snapshotBankBalancePaise = parsed.bankBalancePaise ?? 0;
+    } catch {
+      snapshotBankBalancePaise = 0;
+    }
+  }
 
   const outstandingByFlat = new Map<string, number>();
   for (const b of openBills) {
@@ -1052,6 +1131,9 @@ reconciliationRoutes.get("/queue", async (c) => {
 
   return c.json({
     transactions: txns,
+    debitTransactions: debitTxns,
+    bankExpenses,
+    snapshotBankBalancePaise,
     pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
     submittedNotInBank,
     flats: societyFlats.map((f) => ({
@@ -1258,6 +1340,214 @@ reconciliationRoutes.post("/transactions/:id/unignore", async (c) => {
   return c.json({ ok: true });
 });
 
+reconciliationRoutes.post("/transactions/:id/match-debit", async (c) => {
+  const auth = c.get("auth");
+  const txnId = c.req.param("id");
+  const body = await c.req
+    .json<{ expenseId?: string; category?: "bank_charge" | "interest" | "other" }>()
+    .catch(() => ({} as { expenseId?: string; category?: "bank_charge" | "interest" | "other" }));
+
+  const db = drizzle(c.env.DB);
+  const [txnRow] = await db
+    .select({
+      txn: bankTransactions,
+      uploadedBy: bankImports.uploadedBy,
+      importStatus: bankImports.status,
+    })
+    .from(bankTransactions)
+    .innerJoin(bankImports, eq(bankTransactions.importId, bankImports.id))
+    .where(and(eq(bankTransactions.societyId, auth.societyId), eq(bankTransactions.id, txnId)))
+    .limit(1);
+
+  if (!txnRow) {
+    return c.json({ error: "NOT_FOUND", message: "Transaction not found" }, 404);
+  }
+  const { txn } = txnRow;
+  if (txn.direction !== "debit") {
+    return c.json({ error: "BAD_REQUEST", message: "Only debit transactions can be matched here" }, 400);
+  }
+  if (txnRow.importStatus !== "applied") {
+    return c.json({ error: "CONFLICT", message: "Import batch is not active" }, 409);
+  }
+  if (txn.matchStatus === "matched" || txn.matchStatus === "ignored") {
+    return c.json({ error: "CONFLICT", message: "Debit transaction is already processed" }, 409);
+  }
+
+  const otherApproverExists = await hasOtherReconApprover(db, auth.societyId, auth.sub);
+  if (otherApproverExists && txnRow.uploadedBy === auth.sub) {
+    return c.json(
+      { error: "FORBIDDEN", message: "Maker-checker rule: another office bearer must confirm imported debits." },
+      403,
+    );
+  }
+
+  const txnPeriod = txn.txnDate.slice(0, 7);
+  if (/^\d{4}-\d{2}$/.test(txnPeriod) && (await isPeriodClosed(db, auth.societyId, txnPeriod))) {
+    return c.json(
+      { error: "MONTH_CLOSED", message: `Month ${txnPeriod} is closed. Book a correction in an open month.` },
+      409,
+    );
+  }
+
+  const now = nowIso();
+  const guard = db
+    .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
+    .from(societies)
+    .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
+
+  if (body.expenseId) {
+    const [exp] = await db
+      .select()
+      .from(expenses)
+      .where(and(eq(expenses.societyId, auth.societyId), eq(expenses.id, body.expenseId)))
+      .limit(1);
+    if (!exp) {
+      return c.json({ error: "NOT_FOUND", message: "Expense not found" }, 404);
+    }
+    if (exp.paymentMode !== "bank" || (exp.status !== "approved" && exp.status !== "paid")) {
+      return c.json({ error: "CONFLICT", message: "Expense must be an approved or paid bank expense" }, 409);
+    }
+    if (exp.amountPaise !== txn.amountPaise) {
+      return c.json({ error: "CONFLICT", message: "Expense amount does not match bank debit amount" }, 409);
+    }
+    if (exp.status === "approved" && otherApproverExists && exp.proposedBy === auth.sub) {
+      return c.json(
+        { error: "FORBIDDEN", message: "Maker-checker rule: another office bearer must mark your proposed expense paid." },
+        403,
+      );
+    }
+
+    const batchOps: BatchItem<"sqlite">[] = [
+      db
+        .update(bankTransactions)
+        .set({
+          matchStatus: "matched",
+          ignoreReason: `expense:${exp.id}`,
+          matchedBy: auth.sub,
+          matchedAt: now,
+        })
+        .where(
+          and(
+            eq(bankTransactions.societyId, auth.societyId),
+            eq(bankTransactions.id, txn.id),
+            inArray(bankTransactions.matchStatus, ["unmatched", "suggested"]),
+          ),
+        ),
+      guard,
+      db
+        .update(bankImports)
+        .set({ rowsMatched: sql`${bankImports.rowsMatched} + 1` })
+        .where(and(eq(bankImports.societyId, auth.societyId), eq(bankImports.id, txn.importId))),
+      db.insert(auditLog).values({
+        id: newId(),
+        societyId: auth.societyId,
+        userId: auth.sub,
+        action: "reconciliation.debit_match_expense",
+        entity: "bank_transaction",
+        entityId: txn.id,
+        diffJson: JSON.stringify({
+          expenseId: exp.id,
+          title: exp.title,
+          amountPaise: txn.amountPaise,
+          txnDate: txn.txnDate,
+        }),
+        createdAt: now,
+      }),
+    ];
+    if (exp.status === "approved") {
+      batchOps.push(
+        db
+          .update(expenses)
+          .set({ status: "paid" })
+          .where(and(eq(expenses.id, exp.id), eq(expenses.status, "approved"))),
+      );
+    }
+
+    try {
+      await db.batch(batchOps as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
+    } catch (err) {
+      if ((err as Error).message.includes("malformed JSON")) {
+        return c.json({ error: "CONFLICT", message: "Debit transaction already processed" }, 409);
+      }
+      throw err;
+    }
+    return c.json({ ok: true, matchedExpenseId: exp.id });
+  }
+
+  const cat = body.category;
+  if (cat !== "bank_charge" && cat !== "interest" && cat !== "other") {
+    return c.json({ error: "BAD_REQUEST", message: "expenseId or valid category (bank_charge | interest | other) required" }, 400);
+  }
+
+  const batchOps: BatchItem<"sqlite">[] = [
+    db
+      .update(bankTransactions)
+      .set({
+        matchStatus: cat === "other" ? "ignored" : "matched",
+        ignoreReason: cat,
+        matchedBy: auth.sub,
+        matchedAt: now,
+      })
+      .where(
+        and(
+          eq(bankTransactions.societyId, auth.societyId),
+          eq(bankTransactions.id, txn.id),
+          inArray(bankTransactions.matchStatus, ["unmatched", "suggested"]),
+        ),
+      ),
+    guard,
+  ];
+
+  if (cat === "bank_charge" || cat === "interest") {
+    batchOps.push(
+      db.insert(expenses).values({
+        id: newId(),
+        societyId: auth.societyId,
+        vendorId: null,
+        category: cat === "bank_charge" ? "bank_charges" : "interest",
+        title: cat === "bank_charge" ? `Bank Charges (${txn.txnDate})` : `Bank Interest / Debit (${txn.txnDate})`,
+        amountPaise: txn.amountPaise,
+        expenseDate: txn.txnDate,
+        paymentMode: "bank",
+        status: "paid",
+        note: txn.narration,
+        proposedBy: txnRow.uploadedBy,
+        approvedBy: auth.sub,
+        approvedAt: now,
+        createdAt: now,
+      }),
+      db
+        .update(bankImports)
+        .set({ rowsMatched: sql`${bankImports.rowsMatched} + 1` })
+        .where(and(eq(bankImports.societyId, auth.societyId), eq(bankImports.id, txn.importId))),
+    );
+  }
+
+  batchOps.push(
+    db.insert(auditLog).values({
+      id: newId(),
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "reconciliation.debit_categorize",
+      entity: "bank_transaction",
+      entityId: txn.id,
+      diffJson: JSON.stringify({ category: cat, amountPaise: txn.amountPaise, txnDate: txn.txnDate }),
+      createdAt: now,
+    }),
+  );
+
+  try {
+    await db.batch(batchOps as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
+  } catch (err) {
+    if ((err as Error).message.includes("malformed JSON")) {
+      return c.json({ error: "CONFLICT", message: "Debit transaction already processed" }, 409);
+    }
+    throw err;
+  }
+
+  return c.json({ ok: true, category: cat });
+});
+
 reconciliationRoutes.post("/imports/:id/rollback", async (c) => {
   const auth = c.get("auth");
   const importId = c.req.param("id");
@@ -1298,33 +1588,67 @@ reconciliationRoutes.post("/imports/:id/rollback", async (c) => {
     );
   }
 
-  const [claimed] = await db
-    .update(bankImports)
-    .set({ status: "rolled_back" })
-    .where(
-      and(
-        eq(bankImports.societyId, auth.societyId),
-        eq(bankImports.id, importId),
-        eq(bankImports.status, "applied"),
-      ),
-    )
-    .returning({ id: bankImports.id });
-  if (!claimed) {
-    return c.json({ error: "CONFLICT", message: "Import batch already rolled back" }, 409);
+  try {
+    await db.batch([
+      db
+        .update(bankImports)
+        .set({ status: "rolling_back" })
+        .where(
+          and(
+            eq(bankImports.societyId, auth.societyId),
+            eq(bankImports.id, importId),
+            eq(bankImports.status, "applied"),
+            eq(bankImports.rowsMatched, 0),
+            sql`NOT EXISTS (SELECT 1 FROM bank_transactions WHERE society_id = ${auth.societyId} AND import_id = ${importId} AND match_status = 'matched')`,
+          ),
+        ),
+      db
+        .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
+        .from(societies)
+        .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">,
+      db
+        .delete(bankTransactions)
+        .where(
+          and(
+            eq(bankTransactions.societyId, auth.societyId),
+            eq(bankTransactions.importId, importId),
+            sql`${bankTransactions.matchStatus} != 'matched'`,
+          ),
+        ),
+      db
+        .update(bankImports)
+        .set({ status: "rolled_back" })
+        .where(
+          and(
+            eq(bankImports.societyId, auth.societyId),
+            eq(bankImports.id, importId),
+            eq(bankImports.status, "rolling_back"),
+          ),
+        ),
+      db.insert(auditLog).values({
+        id: newId(),
+        societyId: auth.societyId,
+        userId: auth.sub,
+        action: "reconciliation.rollback",
+        entity: "bank_import",
+        entityId: importId,
+        diffJson: JSON.stringify({ fileName: imp.fileName, rowsNew: imp.rowsNew }),
+        createdAt: nowIso(),
+      }),
+    ]);
+  } catch (err) {
+    const msg = (err as Error).message || "";
+    if (msg.includes("malformed JSON")) {
+      return c.json(
+        {
+          error: "CONFLICT",
+          message: "Cannot roll back import batch (already rolled back or has matched transactions).",
+        },
+        409,
+      );
+    }
+    throw err;
   }
-
-  await db
-    .delete(bankTransactions)
-    .where(and(eq(bankTransactions.societyId, auth.societyId), eq(bankTransactions.importId, importId)));
-
-  await writeAuditLog(db, {
-    societyId: auth.societyId,
-    userId: auth.sub,
-    action: "reconciliation.rollback",
-    entity: "bank_import",
-    entityId: importId,
-    diff: { fileName: imp.fileName, rowsNew: imp.rowsNew },
-  });
 
   return c.json({ ok: true });
 });

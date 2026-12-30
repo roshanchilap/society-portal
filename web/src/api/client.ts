@@ -6,11 +6,13 @@ const BASE_URL = import.meta.env.VITE_API_URL || "/api";
 export class ApiError extends Error {
   status: number;
   code: string;
+  data?: Record<string, unknown>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, data?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -103,6 +105,7 @@ export async function apiRequest<T>(
       res.status,
       code,
       resolveErrorMessage(res.status, code, data.message),
+      data as Record<string, unknown>,
     );
   }
 

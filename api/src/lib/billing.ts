@@ -11,6 +11,8 @@ import {
   payments,
   slipCounters,
   societies,
+  societyMembers,
+  users,
 } from "../db/schema";
 import { writeAuditLog } from "./audit";
 import { newId, nowIso } from "./ids";
@@ -308,6 +310,12 @@ export async function generateBillsForSociety(
  * Atomically issues a receipt number and allocates a verified payment
  * across the flat's open bills oldest-first, storing any leftover as advance_paise.
  */
+const makeBatchGuard = (db: DrizzleD1Database, societyId: string) =>
+  db
+    .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
+    .from(societies)
+    .where(eq(societies.id, societyId)) as unknown as BatchItem<"sqlite">;
+
 export async function verifyAndAllocatePayment(
   db: DrizzleD1Database,
   opts: {
@@ -317,120 +325,253 @@ export async function verifyAndAllocatePayment(
     amountPaise: number;
     verifiedBy: string;
     note?: string | null;
+    skipPaymentClaim?: boolean;
+    onContentionCheck?: () => Promise<void>;
+    buildPreOps?: (ctx: { receiptNo: string; now: string }) => BatchItem<"sqlite">[];
+    buildPostOps?: (ctx: {
+      receiptNo: string;
+      allocatedPaise: number;
+      advanceAddedPaise: number;
+      now: string;
+    }) => BatchItem<"sqlite">[];
   },
 ): Promise<{ receiptNo: string; allocatedPaise: number; advanceAddedPaise: number }> {
-  const now = nowIso();
   const year = new Date().getUTCFullYear();
-
-  // Atomically claim the submitted payment so concurrent verify/reconciliation calls cannot double-issue a receipt
-  const [claimed] = await db
-    .update(payments)
-    .set({
-      status: "verified",
-      verifiedBy: opts.verifiedBy,
-      verifiedAt: now,
-      ...(opts.note !== undefined ? { note: opts.note } : {}),
-    })
-    .where(and(eq(payments.id, opts.paymentId), eq(payments.status, "submitted")))
-    .returning({ id: payments.id });
-
-  if (!claimed) {
-    throw Object.assign(new Error("Payment already processed"), { status: 409 });
-  }
 
   await db
     .insert(slipCounters)
     .values({ societyId: opts.societyId, year, lastSeq: 0 })
     .onConflictDoNothing();
 
-  const [counter] = await db
-    .update(slipCounters)
-    .set({ lastSeq: sql`${slipCounters.lastSeq} + 1` })
-    .where(and(eq(slipCounters.societyId, opts.societyId), eq(slipCounters.year, year)))
-    .returning({ lastSeq: slipCounters.lastSeq });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const now = nowIso();
+    const [counterRow] = await db
+      .select({ lastSeq: slipCounters.lastSeq })
+      .from(slipCounters)
+      .where(and(eq(slipCounters.societyId, opts.societyId), eq(slipCounters.year, year)))
+      .limit(1);
+    const expectedSeq = counterRow?.lastSeq ?? 0;
+    const receiptNo = `RCPT-${year}-${String(expectedSeq + 1).padStart(5, "0")}`;
 
-  const receiptNo = `RCPT-${year}-${String(counter.lastSeq).padStart(5, "0")}`;
+    const closedRows = await db
+      .select({ period: monthClosings.period })
+      .from(monthClosings)
+      .where(and(eq(monthClosings.societyId, opts.societyId), eq(monthClosings.status, "approved")));
+    const closedPeriods = new Set(closedRows.map((r) => r.period));
 
-  const ops: BatchItem<"sqlite">[] = [
-    db.update(payments).set({ receiptNo }).where(eq(payments.id, opts.paymentId)),
-  ];
-
-  const closedRows = await db
-    .select({ period: monthClosings.period })
-    .from(monthClosings)
-    .where(and(eq(monthClosings.societyId, opts.societyId), eq(monthClosings.status, "approved")));
-  const closedPeriods = new Set(closedRows.map((r) => r.period));
-
-  const openBills = (
-    await db
-      .select()
-      .from(bills)
-      .where(
-        and(
-          eq(bills.societyId, opts.societyId),
-          eq(bills.flatId, opts.flatId),
-          inArray(bills.status, ["issued", "part_paid", "overdue"]),
-        ),
-      )
-      .orderBy(asc(bills.period))
-  ).filter((b) => !closedPeriods.has(b.period));
-
-  let remaining = opts.amountPaise;
-  let allocatedPaise = 0;
-
-  for (const bill of openBills) {
-    if (remaining <= 0) break;
-    const dueTotal = bill.totalPaise + bill.arrearsPaise + bill.interestPaise;
-
-    // Retry up to 3 times if a concurrent payment updates this bill simultaneously
-    for (let attempt = 0; attempt < 3 && remaining > 0; attempt++) {
-      const [fresh] = await db
-        .select({ paidPaise: bills.paidPaise })
+    const openBills = (
+      await db
+        .select()
         .from(bills)
-        .where(eq(bills.id, bill.id))
-        .limit(1);
-      if (!fresh) break;
-      const unpaid = Math.max(0, dueTotal - fresh.paidPaise);
-      if (unpaid <= 0) break;
+        .where(
+          and(
+            eq(bills.societyId, opts.societyId),
+            eq(bills.flatId, opts.flatId),
+            inArray(bills.status, ["issued", "part_paid", "overdue"]),
+          ),
+        )
+        .orderBy(asc(bills.period))
+    ).filter((b) => !closedPeriods.has(b.period));
+
+    let remaining = opts.amountPaise;
+    let allocatedPaise = 0;
+    const ops: BatchItem<"sqlite">[] = [];
+    const allocResults: Array<{ bill: (typeof openBills)[number]; alloc: number }> = [];
+
+    for (const bill of openBills) {
+      if (remaining <= 0) break;
+      const dueTotal = bill.totalPaise + bill.arrearsPaise + bill.interestPaise;
+      const unpaid = Math.max(0, dueTotal - bill.paidPaise);
+      if (unpaid <= 0) continue;
 
       const alloc = Math.min(remaining, unpaid);
-      const [updatedBill] = await db
-        .update(bills)
-        .set({
-          paidPaise: sql`${bills.paidPaise} + ${alloc}`,
-          status: sql`CASE WHEN ${bills.paidPaise} + ${alloc} >= ${dueTotal} THEN 'paid' ELSE 'part_paid' END`,
-        })
-        .where(and(eq(bills.id, bill.id), sql`${bills.paidPaise} + ${alloc} <= ${dueTotal}`))
-        .returning({ id: bills.id });
+      allocResults.push({ bill, alloc });
+      remaining -= alloc;
+      allocatedPaise += alloc;
+    }
 
-      if (updatedBill) {
-        ops.push(
-          db.insert(paymentAllocations).values({
-            id: newId(),
-            societyId: opts.societyId,
-            paymentId: opts.paymentId,
-            billId: bill.id,
-            amountPaise: alloc,
-          }),
-        );
-        remaining -= alloc;
-        allocatedPaise += alloc;
-        break;
+    // Build frozen receipt snapshot at issue time
+    const [[socInfo], [flatInfo], [ownerInfo], [payMeta]] = await Promise.all([
+      db
+        .select({
+          name: societies.name,
+          address: societies.address,
+          city: societies.city,
+          registrationNo: societies.registrationNo,
+        })
+        .from(societies)
+        .where(eq(societies.id, opts.societyId))
+        .limit(1),
+      db.select({ flatNo: flats.flatNo }).from(flats).where(eq(flats.id, opts.flatId)).limit(1),
+      db
+        .select({ name: users.name })
+        .from(societyMembers)
+        .innerJoin(users, eq(societyMembers.userId, users.id))
+        .where(and(eq(societyMembers.societyId, opts.societyId), eq(societyMembers.flatId, opts.flatId)))
+        .limit(1),
+      db
+        .select({ method: payments.method, utr: payments.utr })
+        .from(payments)
+        .where(eq(payments.id, opts.paymentId))
+        .limit(1),
+    ]);
+
+    const firstAlloc = allocResults[0];
+    let snapBillTotalPaise = opts.amountPaise;
+    let snapBillPaidPaise = opts.amountPaise;
+    let snapAdvanceAppliedPaise = 0;
+    let snapPenaltyPaise = 0;
+    let snapBalanceRemainingPaise = 0;
+    let snapPeriod: string | null = null;
+    let snapItems: Array<{ description: string; amountPaise: number }> = [];
+
+    if (firstAlloc) {
+      const b = firstAlloc.bill;
+      snapPeriod = b.period;
+      snapBillTotalPaise = b.totalPaise + b.arrearsPaise + b.interestPaise;
+      snapBillPaidPaise = b.paidPaise + firstAlloc.alloc;
+      snapAdvanceAppliedPaise = b.advanceAppliedPaise;
+      snapPenaltyPaise = b.interestPaise;
+      snapBalanceRemainingPaise = Math.max(0, snapBillTotalPaise - snapBillPaidPaise);
+      snapItems = await db
+        .select({
+          description: sql<string>`COALESCE(${chargeHeads.name}, ${billItems.description})`,
+          amountPaise: billItems.amountPaise,
+        })
+        .from(billItems)
+        .leftJoin(chargeHeads, eq(billItems.chargeHeadId, chargeHeads.id))
+        .where(and(eq(billItems.societyId, opts.societyId), eq(billItems.billId, b.id)));
+    }
+
+    const receiptSnapshotJson = JSON.stringify({
+      receiptNo,
+      amountPaise: opts.amountPaise,
+      billTotalPaise: snapBillTotalPaise,
+      billPaidPaise: snapBillPaidPaise,
+      advanceAppliedPaise: snapAdvanceAppliedPaise,
+      penaltyPaise: snapPenaltyPaise,
+      balanceRemainingPaise: snapBalanceRemainingPaise,
+      method: payMeta?.method ?? "upi",
+      utr: payMeta?.utr ?? null,
+      date: now,
+      flatNo: flatInfo?.flatNo ?? "",
+      ownerName: ownerInfo?.name || "Resident",
+      period: snapPeriod,
+      items: snapItems,
+      society: socInfo ?? { name: "", address: "", city: "", registrationNo: null },
+    });
+
+    if (opts.buildPreOps) {
+      ops.push(...opts.buildPreOps({ receiptNo, now }));
+    }
+
+    if (!opts.skipPaymentClaim) {
+      ops.push(
+        db
+          .update(payments)
+          .set({
+            status: "verified",
+            verifiedBy: opts.verifiedBy,
+            verifiedAt: now,
+            receiptNo,
+            receiptSnapshotJson,
+            ...(opts.note !== undefined ? { note: opts.note } : {}),
+          })
+          .where(and(eq(payments.id, opts.paymentId), eq(payments.status, "submitted"))),
+        makeBatchGuard(db, opts.societyId),
+      );
+    } else {
+      ops.push(
+        db
+          .update(payments)
+          .set({ receiptSnapshotJson })
+          .where(eq(payments.id, opts.paymentId)),
+      );
+    }
+
+    ops.push(
+      db
+        .update(slipCounters)
+        .set({ lastSeq: sql`${slipCounters.lastSeq} + 1` })
+        .where(
+          and(
+            eq(slipCounters.societyId, opts.societyId),
+            eq(slipCounters.year, year),
+            eq(slipCounters.lastSeq, expectedSeq),
+          ),
+        ),
+      makeBatchGuard(db, opts.societyId),
+    );
+
+    for (const { bill, alloc } of allocResults) {
+      const dueTotal = bill.totalPaise + bill.arrearsPaise + bill.interestPaise;
+      ops.push(
+        db
+          .update(bills)
+          .set({
+            paidPaise: sql`${bills.paidPaise} + ${alloc}`,
+            status: sql`CASE WHEN ${bills.paidPaise} + ${alloc} >= ${dueTotal} THEN 'paid' ELSE 'part_paid' END`,
+          })
+          .where(
+            and(
+              eq(bills.id, bill.id),
+              eq(bills.paidPaise, bill.paidPaise),
+              sql`${bills.paidPaise} + ${alloc} <= ${dueTotal}`,
+            ),
+          ),
+        makeBatchGuard(db, opts.societyId),
+        db.insert(paymentAllocations).values({
+          id: newId(),
+          societyId: opts.societyId,
+          paymentId: opts.paymentId,
+          billId: bill.id,
+          amountPaise: alloc,
+        }),
+      );
+    }
+
+    if (remaining > 0) {
+      ops.push(
+        db
+          .update(flats)
+          .set({ advancePaise: sql`${flats.advancePaise} + ${remaining}` })
+          .where(eq(flats.id, opts.flatId)),
+      );
+    }
+
+    if (opts.buildPostOps) {
+      ops.push(...opts.buildPostOps({ receiptNo, allocatedPaise, advanceAddedPaise: remaining, now }));
+    }
+
+    try {
+      await db.batch(ops as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
+      return { receiptNo, allocatedPaise, advanceAddedPaise: remaining };
+    } catch (err) {
+      const msg = (err as Error).message || "";
+      const isContention = msg.includes("malformed JSON");
+      if (!isContention) {
+        throw err;
+      }
+      if (!opts.skipPaymentClaim) {
+        const [pCheck] = await db
+          .select({ status: payments.status })
+          .from(payments)
+          .where(eq(payments.id, opts.paymentId))
+          .limit(1);
+        if (!pCheck || pCheck.status !== "submitted") {
+          throw Object.assign(new Error("Payment already processed"), { status: 409 });
+        }
+      }
+      if (opts.onContentionCheck) {
+        await opts.onContentionCheck();
+      }
+      if (attempt === 1) {
+        throw Object.assign(new Error("Concurrent update conflict, please retry"), { status: 409 });
       }
     }
   }
 
-  if (remaining > 0) {
-    ops.push(
-      db
-        .update(flats)
-        .set({ advancePaise: sql`${flats.advancePaise} + ${remaining}` })
-        .where(eq(flats.id, opts.flatId)),
-    );
-  }
-
-  await db.batch([ops[0], ...ops.slice(1)]);
-  return { receiptNo, allocatedPaise, advanceAddedPaise: remaining };
+  throw Object.assign(new Error("Concurrent update conflict"), { status: 409 });
 }
 
 /**
