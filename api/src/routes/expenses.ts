@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
 import {
@@ -109,8 +109,16 @@ expenseRoutes.get("/", async (c) => {
   }
   const whereClause = and(...conditions);
 
-  const [[countRow], rows] = await Promise.all([
+  const [[countRow], [summaryRow], rows] = await Promise.all([
     db.select({ total: count() }).from(expenses).where(whereClause),
+    db
+      .select({
+        pendingCount: sql<number>`COALESCE(SUM(CASE WHEN ${expenses.status} = 'proposed' THEN 1 ELSE 0 END), 0)`,
+        approvedTotalPaise: sql<number>`COALESCE(SUM(CASE WHEN ${expenses.status} IN ('approved', 'paid') THEN ${expenses.amountPaise} ELSE 0 END), 0)`,
+        paidTotalPaise: sql<number>`COALESCE(SUM(CASE WHEN ${expenses.status} = 'paid' THEN ${expenses.amountPaise} ELSE 0 END), 0)`,
+      })
+      .from(expenses)
+      .where(eq(expenses.societyId, auth.societyId)),
     db
       .select({
         id: expenses.id,
@@ -155,6 +163,11 @@ expenseRoutes.get("/", async (c) => {
       proposedByName: userMap.get(r.proposedBy) || "Committee",
       approvedByName: r.approvedBy ? userMap.get(r.approvedBy) || "Approver" : null,
     })),
+    summary: {
+      pendingCount: Number(summaryRow?.pendingCount ?? 0),
+      approvedTotalPaise: Number(summaryRow?.approvedTotalPaise ?? 0),
+      paidTotalPaise: Number(summaryRow?.paidTotalPaise ?? 0),
+    },
     pagination: buildPaginationMeta(page, limit, Number(countRow?.total ?? 0)),
   });
 });

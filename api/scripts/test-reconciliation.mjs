@@ -1086,6 +1086,48 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
     200,
   );
 
+  // Batch 1 #7: Unmatching user expense reverted status='approved' and paid_at=NULL before dd2 re-matched;
+  // check bank_charge (#6) auto-expense links matched_expense_id and unmatch DELETES it (no duplicates on re-match)
+  await req(
+    "/api/billing/reconciliation/import",
+    "POST",
+    {
+      fileName: "chg-unmatch.csv",
+      rows: [{ txnDate: "2026-12-29", amountPaise: 3300, direction: "debit", narration: "NEFT SMS FEE UNMATCH" }],
+    },
+    treasTok,
+  );
+  const qChg = await (await req("/api/billing/reconciliation/queue?status=unmatched", "GET", null, treasTok)).json();
+  const chgTxn = qChg.debitTransactions.find((d) => d.narration.includes("NEFT SMS FEE UNMATCH"));
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${chgTxn.id}/match-debit`, "POST", { category: "bank_charge" }, chairTok)).status,
+    200,
+  );
+  const firstAutoExpId = sqlite.prepare("SELECT matched_expense_id FROM bank_transactions WHERE id = ?").get(chgTxn.id).matched_expense_id;
+  assert.ok(firstAutoExpId);
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${chgTxn.id}/unmatch-debit`, "POST", {}, treasTok)).status,
+    200,
+  );
+  assert.equal(sqlite.prepare("SELECT count(*) AS c FROM expenses WHERE id = ?").get(firstAutoExpId).c, 0);
+  // Re-match bank_charge -> only 1 expense exists for that narration/amount
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${chgTxn.id}/match-debit`, "POST", { category: "bank_charge" }, chairTok)).status,
+    200,
+  );
+  assert.equal(
+    sqlite.prepare("SELECT count(*) AS c FROM expenses WHERE note = 'NEFT SMS FEE UNMATCH'").get().c,
+    1,
+  );
+  // Verify #7 directly: unmatching dd2 reverts dblExpId back to status='approved', paid_at=NULL
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${dd2.id}/unmatch-debit`, "POST", {}, treasTok)).status,
+    200,
+  );
+  const dblExpAfterUnmatch = sqlite.prepare("SELECT status, paid_at FROM expenses WHERE id = ?").get(dblExpId);
+  assert.equal(dblExpAfterUnmatch.status, "approved");
+  assert.equal(dblExpAfterUnmatch.paid_at, null);
+
   // Receipt snapshot test: recon-created payment spanning 2 bills on flat with both owner and tenant
   // verifies actual method, utr, date (bankTxnDate), multi-bill items, and ownerName = owner (not tenant)
   sqlite.exec(`
@@ -1145,6 +1187,56 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
   assert.equal(snap.items.length, 2);
   assert.ok(snap.items.some((it) => it.description.includes("[2026-11]")));
   assert.ok(snap.items.some((it) => it.description.includes("[2026-12]")));
+
+  // Batch 2 #15: Multi-month receipt where Dec carries Nov unpaid arrears does NOT double-count arrears
+  sqlite.exec(`
+    INSERT INTO flats (id, society_id, flat_no, floor, type, area_sqft, advance_paise) VALUES ('flat-mm', 'soc-a', '402', 4, '2BHK', 900, 0);
+    INSERT INTO bills (id, society_id, flat_id, period, bill_no, total_paise, arrears_paise, interest_paise, paid_paise, due_date, status, created_by, created_at) VALUES
+      ('bill-mm-1', 'soc-a', 'flat-mm', '2026-11', '2026-11-402', 100000, 0, 0, 0, '2026-11-30', 'issued', 'u-chair', '${now}'),
+      ('bill-mm-2', 'soc-a', 'flat-mm', '2026-12', '2026-12-402', 120000, 100000, 0, 0, '2026-12-31', 'issued', 'u-chair', '${now}');
+  `);
+  const impMm = await req(
+    "/api/billing/reconciliation/import",
+    "POST",
+    {
+      fileName: "mm-rcpt.csv",
+      rows: [{ txnDate: "2026-12-19", amountPaise: 150000, direction: "credit", narration: "UPI/977777777777/mm402@okicici/Maint", utr: "977777777777" }],
+    },
+    treasTok,
+  );
+  const impMmId = (await impMm.json()).import.id;
+  const qMm = await (await req(`/api/billing/reconciliation/queue?importId=${impMmId}`, "GET", null, treasTok)).json();
+  const mmTxn = qMm.transactions.find((t) => t.utr === "977777777777");
+  const mmApp = await req(`/api/billing/reconciliation/transactions/${mmTxn.id}/approve`, "POST", { flatId: "flat-mm" }, chairTok);
+  assert.equal(mmApp.status, 200);
+  const mmPayId = (await mmApp.json()).paymentId;
+  const mmSnap = (await (await req(`/api/billing/payments/${mmPayId}/receipt`, "GET", null, chairTok)).json()).receipt;
+  assert.equal(mmSnap.billTotalPaise, 220000);
+  assert.equal(mmSnap.billPaidPaise, 150000);
+  assert.equal(mmSnap.balanceRemainingPaise, 70000);
+
+  // Batch 2 #25: Credit status filter (?status=suggested) does NOT hide unmatched debits
+  await req(
+    "/api/billing/reconciliation/import",
+    "POST",
+    { fileName: "deb-vis.csv", rows: [{ txnDate: "2026-12-30", amountPaise: 1100, direction: "debit", narration: "UNMATCHED DEBIT VIS" }] },
+    treasTok,
+  );
+  const qCredSug = await (await req("/api/billing/reconciliation/queue?status=suggested&limit=50", "GET", null, treasTok)).json();
+  assert.ok(qCredSug.debitTransactions.some((d) => d.narration === "UNMATCHED DEBIT VIS"));
+
+  // Batch 2 #26: Legacy receipt fallback (receipt_snapshot_json = NULL) returns owner name, NOT tenant
+  sqlite.prepare("UPDATE payments SET receipt_snapshot_json = NULL WHERE id = ?").run(rcptPayId);
+  const legacyRcpt = (await (await req(`/api/billing/payments/${rcptPayId}/receipt`, "GET", null, chairTok)).json()).receipt;
+  assert.equal(legacyRcpt.legacy, true);
+  assert.equal(legacyRcpt.ownerName, "Actual Owner");
+
+  // Batch 2 #20: GET /expenses returns society-wide summary independent of page limit
+  const expSummaryRes = await (await req("/api/expenses?page=1&limit=1", "GET", null, treasTok)).json();
+  assert.ok(expSummaryRes.summary);
+  assert.equal(typeof expSummaryRes.summary.pendingCount, "number");
+  assert.equal(typeof expSummaryRes.summary.approvedTotalPaise, "number");
+  assert.equal(typeof expSummaryRes.summary.paidTotalPaise, "number");
 
   // Cron handler smoke test: no FK error, no duplicate skip spam
   const { runScheduledBilling } = await import(`file://${outFile.replace(/\\/g, "/")}`);

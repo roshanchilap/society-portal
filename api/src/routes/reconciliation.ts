@@ -970,6 +970,7 @@ reconciliationRoutes.get("/queue", async (c) => {
   const auth = c.get("auth");
   const importId = c.req.query("importId")?.trim();
   const statusFilter = c.req.query("status")?.trim();
+  const debitStatusFilter = c.req.query("debitStatus")?.trim();
   const page = Math.max(1, Number.parseInt(c.req.query("page") || "1", 10) || 1);
   const debitPage = Math.max(1, Number.parseInt(c.req.query("debitPage") || "1", 10) || 1);
   const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") || "100", 10) || 100));
@@ -991,7 +992,9 @@ reconciliationRoutes.get("/queue", async (c) => {
   }
   if (statusFilter && ["unmatched", "suggested", "matched", "ignored"].includes(statusFilter)) {
     conds.push(eq(bankTransactions.matchStatus, statusFilter));
-    debitConds.push(eq(bankTransactions.matchStatus, statusFilter));
+  }
+  if (debitStatusFilter && ["unmatched", "matched", "ignored"].includes(debitStatusFilter)) {
+    debitConds.push(eq(bankTransactions.matchStatus, debitStatusFilter));
   }
 
   const [[{ total }], [{ debitTotal }]] = await Promise.all([
@@ -1530,29 +1533,12 @@ reconciliationRoutes.post("/transactions/:id/match-debit", async (c) => {
     return c.json({ error: "BAD_REQUEST", message: "expenseId or valid category (bank_charge | interest | other) required" }, 400);
   }
 
-  const batchOps: BatchItem<"sqlite">[] = [
-    db
-      .update(bankTransactions)
-      .set({
-        matchStatus: cat === "other" ? "ignored" : "matched",
-        ignoreReason: cat,
-        matchedBy: auth.sub,
-        matchedAt: now,
-      })
-      .where(
-        and(
-          eq(bankTransactions.societyId, auth.societyId),
-          eq(bankTransactions.id, txn.id),
-          inArray(bankTransactions.matchStatus, ["unmatched", "suggested"]),
-        ),
-      ),
-    guard,
-  ];
-
-  if (cat === "bank_charge" || cat === "interest") {
+  const autoExpenseId = cat === "bank_charge" || cat === "interest" ? newId() : null;
+  const batchOps: BatchItem<"sqlite">[] = [];
+  if (autoExpenseId) {
     batchOps.push(
       db.insert(expenses).values({
-        id: newId(),
+        id: autoExpenseId,
         societyId: auth.societyId,
         vendorId: null,
         category: cat === "bank_charge" ? "bank_charges" : "interest",
@@ -1568,6 +1554,30 @@ reconciliationRoutes.post("/transactions/:id/match-debit", async (c) => {
         paidAt: `${txn.txnDate}T00:00:00.000Z`,
         createdAt: now,
       }),
+    );
+  }
+  batchOps.push(
+    db
+      .update(bankTransactions)
+      .set({
+        matchStatus: cat === "other" ? "ignored" : "matched",
+        matchedExpenseId: autoExpenseId,
+        ignoreReason: cat,
+        matchedBy: auth.sub,
+        matchedAt: now,
+      })
+      .where(
+        and(
+          eq(bankTransactions.societyId, auth.societyId),
+          eq(bankTransactions.id, txn.id),
+          inArray(bankTransactions.matchStatus, ["unmatched", "suggested"]),
+        ),
+      ),
+    guard,
+  );
+
+  if (autoExpenseId) {
+    batchOps.push(
       db
         .update(bankImports)
         .set({ rowsMatched: sql`${bankImports.rowsMatched} + 1` })
@@ -1640,45 +1650,79 @@ reconciliationRoutes.post("/transactions/:id/unmatch-debit", async (c) => {
     .from(societies)
     .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
 
-  try {
-    await db.batch([
-      db
-        .update(bankTransactions)
-        .set({
-          matchStatus: "unmatched",
-          matchedExpenseId: null,
-          ignoreReason: null,
-          matchedBy: null,
-          matchedAt: null,
-        })
-        .where(
-          and(
-            eq(bankTransactions.societyId, auth.societyId),
-            eq(bankTransactions.id, txn.id),
-            eq(bankTransactions.matchStatus, "matched"),
-          ),
+  const unmatchOps: BatchItem<"sqlite">[] = [
+    db
+      .update(bankTransactions)
+      .set({
+        matchStatus: "unmatched",
+        matchedExpenseId: null,
+        ignoreReason: null,
+        matchedBy: null,
+        matchedAt: null,
+      })
+      .where(
+        and(
+          eq(bankTransactions.societyId, auth.societyId),
+          eq(bankTransactions.id, txn.id),
+          eq(bankTransactions.matchStatus, "matched"),
         ),
-      guard,
-      db
-        .update(bankImports)
-        .set({ rowsMatched: sql`max(0, ${bankImports.rowsMatched} - 1)` })
-        .where(and(eq(bankImports.societyId, auth.societyId), eq(bankImports.id, txn.importId))),
-      db.insert(auditLog).values({
-        id: newId(),
-        societyId: auth.societyId,
-        userId: auth.sub,
-        action: "reconciliation.debit_unmatch",
-        entity: "bank_transaction",
-        entityId: txn.id,
-        diffJson: JSON.stringify({
-          prevExpenseId: txn.matchedExpenseId,
-          prevReason: txn.ignoreReason,
-          amountPaise: txn.amountPaise,
-          txnDate: txn.txnDate,
-        }),
-        createdAt: now,
+      ),
+    guard,
+    db
+      .update(bankImports)
+      .set({ rowsMatched: sql`max(0, ${bankImports.rowsMatched} - 1)` })
+      .where(and(eq(bankImports.societyId, auth.societyId), eq(bankImports.id, txn.importId))),
+  ];
+
+  if (txn.matchedExpenseId) {
+    if (txn.ignoreReason === "bank_charge" || txn.ignoreReason === "interest") {
+      unmatchOps.push(
+        db
+          .delete(expenses)
+          .where(
+            and(
+              eq(expenses.societyId, auth.societyId),
+              eq(expenses.id, txn.matchedExpenseId),
+              inArray(expenses.category, ["bank_charges", "interest"]),
+            ),
+          ),
+      );
+    } else {
+      unmatchOps.push(
+        db
+          .update(expenses)
+          .set({ status: "approved", paidAt: null })
+          .where(
+            and(
+              eq(expenses.societyId, auth.societyId),
+              eq(expenses.id, txn.matchedExpenseId),
+              eq(expenses.status, "paid"),
+            ),
+          ),
+      );
+    }
+  }
+
+  unmatchOps.push(
+    db.insert(auditLog).values({
+      id: newId(),
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "reconciliation.debit_unmatch",
+      entity: "bank_transaction",
+      entityId: txn.id,
+      diffJson: JSON.stringify({
+        prevExpenseId: txn.matchedExpenseId,
+        prevReason: txn.ignoreReason,
+        amountPaise: txn.amountPaise,
+        txnDate: txn.txnDate,
       }),
-    ]);
+      createdAt: now,
+    }),
+  );
+
+  try {
+    await db.batch(unmatchOps as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
   } catch (err) {
     if ((err as Error).message.includes("malformed JSON")) {
       return c.json({ error: "CONFLICT", message: "Debit transaction already unmatched" }, 409);

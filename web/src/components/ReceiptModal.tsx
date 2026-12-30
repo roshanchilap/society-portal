@@ -61,12 +61,22 @@ export default function ReceiptModal({
   const paise = String(receipt.amountPaise % 100).padStart(2, "0");
   const amountWords = lang === "mr" ? `${amountToWordsMr(rupees)} (${amountToWords(rupees)})` : amountToWords(rupees);
 
-  const monthLabel = receipt.period
-    ? new Date(`${receipt.period}-01`).toLocaleString(getLocale(lang), {
-        month: "long",
-        year: "numeric",
-      })
-    : new Date(receipt.date).toLocaleString(getLocale(lang), { month: "long", year: "numeric" });
+  const periodParts = (receipt.period ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => /^\d{4}-\d{2}$/.test(p));
+  const monthLabel =
+    periodParts.length > 0
+      ? periodParts
+          .map((p) =>
+            new Date(`${p}-01T00:00:00Z`).toLocaleString(getLocale(lang), {
+              month: "long",
+              year: "numeric",
+              timeZone: "UTC",
+            }),
+          )
+          .join(", ")
+      : new Date(receipt.date).toLocaleString(getLocale(lang), { month: "long", year: "numeric" });
 
   return createPortal(
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-4 print:static print:overflow-visible print:bg-white print:p-[12mm]">

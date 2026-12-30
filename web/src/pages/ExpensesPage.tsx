@@ -60,6 +60,11 @@ export default function ExpensesPage() {
 
   const [tab, setTab] = useState<"expenses" | "vendors">("expenses");
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [summary, setSummary] = useState<{
+    pendingCount: number;
+    approvedTotalPaise: number;
+    paidTotalPaise: number;
+  } | null>(null);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [showAddExp, setShowAddExp] = useState(false);
   const [showAddVendor, setShowAddVendor] = useState(false);
@@ -86,14 +91,17 @@ export default function ExpensesPage() {
 
   async function loadAll(targetPage = page, targetVendorPage = vendorPage) {
     const [eRes, vRes] = await Promise.all([
-      apiRequest<{ expenses: Expense[]; pagination?: PaginationMeta }>(
-        `/expenses?page=${targetPage}&limit=10`,
-      ),
+      apiRequest<{
+        expenses: Expense[];
+        summary?: { pendingCount: number; approvedTotalPaise: number; paidTotalPaise: number };
+        pagination?: PaginationMeta;
+      }>(`/expenses?page=${targetPage}&limit=10`),
       apiRequest<{ vendors: Vendor[]; pagination?: PaginationMeta }>(
         `/expenses/vendors?page=${targetVendorPage}&limit=12`,
       ),
     ]);
     setExpenses(eRes.expenses);
+    setSummary(eRes.summary ?? null);
     setPagination(eRes.pagination ?? null);
     setVendors(vRes.vendors);
     setVendorPagination(vRes.pagination ?? null);
@@ -194,23 +202,40 @@ export default function ExpensesPage() {
     }
   }
 
-  function exportExpensesCsv() {
-    const total = expenses.reduce((s, e) => s + e.amountPaise, 0);
-    downloadCsv(`expenses-${new Date().toISOString().slice(0, 10)}.csv`, [
-      ["Date", "Title", "Category", "Vendor", "Amount (INR)", "Status", "Proposed By", "Approved By"],
-      ...expenses.map((e) => [
-        e.expenseDate,
-        e.title,
-        e.category,
-        e.vendorName || "",
-        (e.amountPaise / 100).toFixed(2),
-        e.status,
-        e.proposedByName,
-        e.approvedByName || "",
-      ]),
-      ["TOTAL", "", "", "", (total / 100).toFixed(2), "", "", ""],
-    ]);
-    toast.success("Exported accountant expenses CSV");
+  async function exportExpensesCsv() {
+    try {
+      const allRows: Expense[] = [];
+      let p = 1;
+      let totalPages = 1;
+      while (p <= totalPages && p <= 20) {
+        const res = await apiRequest<{ expenses: Expense[]; pagination?: PaginationMeta }>(
+          `/expenses?page=${p}&limit=100`,
+        );
+        allRows.push(...res.expenses);
+        totalPages = res.pagination?.totalPages ?? 1;
+        p++;
+      }
+      const approvedTotal = allRows
+        .filter((e) => e.status === "approved" || e.status === "paid")
+        .reduce((s, e) => s + e.amountPaise, 0);
+      downloadCsv(`expenses-${new Date().toISOString().slice(0, 10)}.csv`, [
+        ["Date", "Title", "Category", "Vendor", "Amount (INR)", "Status", "Proposed By", "Approved By"],
+        ...allRows.map((e) => [
+          e.expenseDate,
+          e.title,
+          e.category,
+          e.vendorName || "",
+          (e.amountPaise / 100).toFixed(2),
+          e.status,
+          e.proposedByName,
+          e.approvedByName || "",
+        ]),
+        ["TOTAL (Approved/Paid)", "", "", "", (approvedTotal / 100).toFixed(2), "", "", ""],
+      ]);
+      toast.success("Exported accountant expenses CSV");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Export failed");
+    }
   }
 
   async function exportSocietyPack() {
@@ -229,10 +254,12 @@ export default function ExpensesPage() {
     }
   }
 
-  const pendingCount = expenses.filter((e) => e.status === "proposed").length;
-  const approvedTotalPaise = expenses
-    .filter((e) => e.status === "approved" || e.status === "paid")
-    .reduce((sum, e) => sum + e.amountPaise, 0);
+  const pendingCount = summary?.pendingCount ?? expenses.filter((e) => e.status === "proposed").length;
+  const approvedTotalPaise =
+    summary?.approvedTotalPaise ??
+    expenses
+      .filter((e) => e.status === "approved" || e.status === "paid")
+      .reduce((sum, e) => sum + e.amountPaise, 0);
 
   return (
     <div className="space-y-6">

@@ -72,13 +72,20 @@ app.route("/api/superadmin", superadminRoutes);
 
 export { app };
 
+function getPrevPeriod(p: string): string {
+  const [py, pm] = p.split("-").map(Number);
+  const d = new Date(Date.UTC(py, pm - 2, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
 export async function runScheduledBilling(env: Env, overrideToday?: string): Promise<void> {
   // Cloudflare Cron runs in UTC; shift +05:30 for IST
   const istToday = overrideToday || getIstToday();
-  const period = istToday.slice(0, 7);
-  const [py, pm] = period.split("-").map(Number);
-  const prevD = new Date(Date.UTC(py, pm - 2, 1));
-  const prevPeriod = `${prevD.getUTCFullYear()}-${String(prevD.getUTCMonth() + 1).padStart(2, "0")}`;
+  const currentPeriod = istToday.slice(0, 7);
+  // Check up to 2 missed prior months plus current month in chronological order
+  const prev1 = getPrevPeriod(currentPeriod);
+  const prev2 = getPrevPeriod(prev1);
+  const candidatePeriods = [prev2, prev1, currentPeriod];
 
   const db = drizzle(env.DB);
   const activeSocieties = await db
@@ -88,6 +95,7 @@ export async function runScheduledBilling(env: Env, overrideToday?: string): Pro
 
   for (const soc of activeSocieties) {
     let adminUserId: string | null = null;
+    let activePeriod = currentPeriod;
     try {
       const [admin] = await db
         .select({ userId: societyMembers.userId })
@@ -109,93 +117,106 @@ export async function runScheduledBilling(env: Env, overrideToday?: string): Pro
       // Daily post-due-date penalty check (idempotent per flat+month; only when auto-billing is enabled)
       await applyOverduePenaltiesForSociety(db, soc.id, istToday, admin.userId, "system");
 
-      // Same gates as manual: period must not be closed; previous month must be closed unless first-ever period
-      const [thisClosed] = await db
-        .select({ id: monthClosings.id })
-        .from(monthClosings)
-        .where(
-          and(
-            eq(monthClosings.societyId, soc.id),
-            eq(monthClosings.period, period),
-            eq(monthClosings.status, "approved"),
-          ),
-        )
-        .limit(1);
-      if (thisClosed) continue;
-
-      const [priorBill, priorClose] = await Promise.all([
-        db
-          .select({ id: bills.id })
-          .from(bills)
-          .where(and(eq(bills.societyId, soc.id), lt(bills.period, period)))
-          .limit(1),
-        db
+      // Only catch up past months when the society already has activity prior to that month
+      for (const period of candidatePeriods) {
+        activePeriod = period;
+        const prevPeriod = getPrevPeriod(period);
+        const [thisClosed] = await db
           .select({ id: monthClosings.id })
           .from(monthClosings)
           .where(
             and(
               eq(monthClosings.societyId, soc.id),
-              lt(monthClosings.period, period),
-              eq(monthClosings.status, "approved"),
-            ),
-          )
-          .limit(1),
-      ]);
-      if (priorBill.length > 0 || priorClose.length > 0) {
-        const [prevClosed] = await db
-          .select({ id: monthClosings.id })
-          .from(monthClosings)
-          .where(
-            and(
-              eq(monthClosings.societyId, soc.id),
-              eq(monthClosings.period, prevPeriod),
+              eq(monthClosings.period, period),
               eq(monthClosings.status, "approved"),
             ),
           )
           .limit(1);
-        if (!prevClosed) {
-          console.warn(`Cron skipped ${soc.id} (${period}): previous month ${prevPeriod} not closed`);
-          const existingSkip = await db
-            .select({ id: auditLog.id })
-            .from(auditLog)
+        if (thisClosed) continue;
+
+        const [priorBill, priorClose] = await Promise.all([
+          db
+            .select({ id: bills.id })
+            .from(bills)
+            .where(and(eq(bills.societyId, soc.id), lt(bills.period, period)))
+            .limit(1),
+          db
+            .select({ id: monthClosings.id })
+            .from(monthClosings)
             .where(
               and(
-                eq(auditLog.societyId, soc.id),
-                eq(auditLog.action, "billing.cron_skip"),
-                eq(auditLog.entityId, period),
+                eq(monthClosings.societyId, soc.id),
+                lt(monthClosings.period, period),
+                eq(monthClosings.status, "approved"),
+              ),
+            )
+            .limit(1),
+        ]);
+        const hasPriorActivity = priorBill.length > 0 || priorClose.length > 0;
+        // Never fabricate bills for a missed past month on a brand-new society with no prior history
+        if (period < currentPeriod && !hasPriorActivity) continue;
+
+        if (hasPriorActivity) {
+          const [prevClosed] = await db
+            .select({ id: monthClosings.id })
+            .from(monthClosings)
+            .where(
+              and(
+                eq(monthClosings.societyId, soc.id),
+                eq(monthClosings.period, prevPeriod),
+                eq(monthClosings.status, "approved"),
               ),
             )
             .limit(1);
-          if (existingSkip.length === 0) {
-            await writeAuditLog(db, {
-              societyId: soc.id,
-              userId: admin.userId,
-              action: "billing.cron_skip",
-              entity: "society",
-              entityId: period,
-              diff: { period, prevPeriod, reason: "previous_month_open" },
-            }).catch(() => {});
+          if (!prevClosed) {
+            if (period === currentPeriod) {
+              console.warn(`Cron skipped ${soc.id} (${period}): previous month ${prevPeriod} not closed`);
+              const existingSkip = await db
+                .select({ id: auditLog.id })
+                .from(auditLog)
+                .where(
+                  and(
+                    eq(auditLog.societyId, soc.id),
+                    eq(auditLog.action, "billing.cron_skip"),
+                    eq(auditLog.entityId, period),
+                  ),
+                )
+                .limit(1);
+              if (existingSkip.length === 0) {
+                await writeAuditLog(db, {
+                  societyId: soc.id,
+                  userId: admin.userId,
+                  action: "billing.cron_skip",
+                  entity: "society",
+                  entityId: period,
+                  diff: { period, prevPeriod, reason: "previous_month_open" },
+                }).catch(() => {});
+              }
+            }
+            continue;
           }
-          continue;
         }
-      }
 
-      const res = await generateBillsForSociety(db, soc.id, period, admin.userId);
-      if (res.generatedCount > 0) {
-        await writeAuditLog(db, {
-          societyId: soc.id,
-          userId: admin.userId,
-          action: "billing.cron_generate",
-          entity: "bill",
-          entityId: period,
-          diff: { generatedCount: res.generatedCount },
-        });
-        await sendPushToSociety(env, soc.id, {
-          title: `New Maintenance Bill — ${period}`,
-          body: `${res.generatedCount} flat bill(s) generated. Tap to view & pay.`,
-          url: "/billing",
-          tag: `bill-${period}`,
-        });
+        const res = await generateBillsForSociety(db, soc.id, period, admin.userId);
+        if (res.generatedCount > 0) {
+          await writeAuditLog(db, {
+            societyId: soc.id,
+            userId: admin.userId,
+            action: "billing.cron_generate",
+            entity: "bill",
+            entityId: period,
+            diff: {
+              generatedCount: res.generatedCount,
+              ...(period < currentPeriod ? { catchUp: true } : {}),
+            },
+          });
+          await sendPushToSociety(env, soc.id, {
+            title: `New Maintenance Bill — ${period}`,
+            body: `${res.generatedCount} flat bill(s) generated. Tap to view & pay.`,
+            url: "/billing",
+            tag: `bill-${period}`,
+          });
+        }
       }
     } catch (err) {
       console.error(`Cron failed for society ${soc.id}:`, err);
@@ -205,8 +226,8 @@ export async function runScheduledBilling(env: Env, overrideToday?: string): Pro
           userId: adminUserId,
           action: "billing.cron_error",
           entity: "society",
-          entityId: period,
-          diff: { period, message: err instanceof Error ? err.message : String(err) },
+          entityId: activePeriod,
+          diff: { period: activePeriod, message: err instanceof Error ? err.message : String(err) },
         }).catch(() => {});
       }
     }

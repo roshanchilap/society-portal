@@ -1555,4 +1555,124 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
     sqlite.prepare("SELECT bank_txn_date FROM payments WHERE id = ?").get(btdPay.data.payment.id).bank_txn_date,
     "2026-10-20",
   );
+
+  // Batch 1 regression tests (#4, #8, #10, #11, #13, #14):
+  // #4: Invalid calendar bankTxnDate -> 400; closed-month bankTxnDate -> 409
+  const btdBadPay = await req("/api/billing/payments", "POST", treas5, {
+    flatId: "p104",
+    billId: "bill-auto-pen-race",
+    amountPaise: 10000,
+    method: "upi",
+    utr: "202610104100",
+  });
+  assert.equal(
+    (
+      await req(`/api/billing/payments/${btdBadPay.data.payment.id}/verify`, "POST", chair5, {
+        action: "verify",
+        bankTxnDate: "2026-02-31",
+      })
+    ).status,
+    400,
+  );
+  // 2026-12 is closed (obReProp approved above) -> backdating into 2026-12 returns 409 MONTH_CLOSED
+  assert.equal(
+    (
+      await req(`/api/billing/payments/${btdBadPay.data.payment.id}/verify`, "POST", chair5, {
+        action: "verify",
+        bankTxnDate: "2026-12-15",
+      })
+    ).status,
+    409,
+  );
+
+  // #8: Pure-advance reversal with NULL bankTxnDate in closed month (2026-12) -> 409 MONTH_CLOSED
+  sqlite.exec(`
+    INSERT INTO payments (id, society_id, flat_id, bill_id, amount_paise, method, utr, status, bank_txn_date, submitted_by, verified_by, verified_at, created_at)
+    VALUES ('pay-pure-adv-closed', 'soc5', 'p104', NULL, 20000, 'cash', NULL, 'verified', NULL, 'u5-treas', 'u5-chair', '2026-12-10T10:00:00.000Z', '2026-12-10T10:00:00.000Z');
+  `);
+  assert.equal(
+    (await req("/api/billing/payments/pay-pure-adv-closed/reverse", "POST", treas5, { reason: "Try closed adv" })).status,
+    409,
+  );
+
+  // #10: Pending debit on rolled_over bill appears in livePreview closingArrearsPaise
+  const mcRolledDeb = (await req("/api/billing/month-close?period=2027-01", "GET", chair5)).data.livePreview;
+  const p101Snap = mcRolledDeb.flatSnapshots.find((f) => f.flatNo === "101");
+  // bill-p101 (2027-01) is rolled_over with ₹0 due + debRolled ₹250 pendingDebit -> closingArrearsPaise >= 25000
+  assert.ok(p101Snap.closingArrearsPaise >= 25000);
+
+  // #11: Concurrent approval of two proposed reversals capped against same payment -> one 200, one 409
+  sqlite.exec(`
+    INSERT INTO payments (id, society_id, flat_id, amount_paise, method, utr, status, submitted_by, verified_by, verified_at, created_at)
+    VALUES ('pay-rev-conc', 'soc5', 'p104', 100000, 'upi', '202703104099', 'verified', 'u5-treas', 'u5-chair', '2027-03-05T10:00:00.000Z', '${now}');
+    INSERT INTO billing_adjustments (id, society_id, flat_id, kind, target_period, open_period, original_payment_id, amount_paise, payment_mode, reason, status, proposed_by, proposed_at) VALUES
+      ('adj-rev-c1', 'soc5', 'p104', 'reversal', '2027-03', '2027-03', 'pay-rev-conc', 80000, 'bank', 'Race rev 1', 'proposed', 'u5-treas', '${now}'),
+      ('adj-rev-c2', 'soc5', 'p104', 'reversal', '2027-03', '2027-03', 'pay-rev-conc', 80000, 'bank', 'Race rev 2', 'proposed', 'u5-treas', '${now}');
+  `);
+  const [rc1, rc2] = await Promise.all([
+    req("/api/billing/adjustments/adj-rev-c1/approve", "POST", chair5),
+    req("/api/billing/adjustments/adj-rev-c2/approve", "POST", chair5),
+  ]);
+  assert.deepEqual([rc1.status, rc2.status].sort(), [200, 409]);
+
+  // #13: Concurrent double-waive inserts ONLY ONE negative bill_items row (one 200, one 409)
+  sqlite.exec(`
+    INSERT INTO bills (id, society_id, flat_id, period, bill_no, total_paise, arrears_paise, interest_paise, paid_paise, due_date, status, penalty_applied_at, created_by, created_at)
+    VALUES ('bill-waive-race', 'soc5', 'p104', '2026-09', '2026-09-104', 180000, 0, 10000, 0, '2026-09-30', 'issued', '${now}', 'u5-treas', '${now}');
+  `);
+  const [wv1, wv2] = await Promise.all([
+    req("/api/billing/bills/bill-waive-race/adjust", "POST", treas5, { penaltyDeltaPaise: -10000, reason: "Double waive 1" }),
+    req("/api/billing/bills/bill-waive-race/adjust", "POST", treas5, { penaltyDeltaPaise: -10000, reason: "Double waive 2" }),
+  ]);
+  assert.deepEqual([wv1.status, wv2.status].sort(), [200, 409]);
+  assert.equal(
+    sqlite.prepare("SELECT count(*) AS c FROM bill_items WHERE bill_id = 'bill-waive-race' AND amount_paise < 0").get().c,
+    1,
+  );
+
+  // #14: Rejecting a submitted payment clears suggested_payment_id even on unmatched utr_amount_mismatch bank txn
+  sqlite.exec(`
+    INSERT INTO bank_imports (id, society_id, file_name, period_from, period_to, rows_total, rows_new, rows_duplicate, rows_matched, status, uploaded_by, created_at)
+    VALUES ('imp-rej', 'soc5', 'rej.csv', '2026-10-01', '2026-10-31', 1, 1, 0, 0, 'applied', 'u5-treas', '${now}');
+    INSERT INTO bank_transactions (id, society_id, import_id, line_hash, txn_date, amount_paise, direction, narration, utr, match_status, match_confidence, suggested_flat_id, suggested_payment_id, ignore_reason, created_at)
+    VALUES ('btxn-rej', 'soc5', 'imp-rej', 'hash-rej-14', '2026-10-21', 50000, 'credit', 'UPI MISMATCH', '202610104100', 'unmatched', 'none', 'p104', '${btdBadPay.data.payment.id}', 'utr_amount_mismatch', '${now}');
+  `);
+  assert.equal(
+    (await req(`/api/billing/payments/${btdBadPay.data.payment.id}/verify`, "POST", chair5, { action: "reject", note: "Bad UTR" })).status,
+    200,
+  );
+  const btxnAfterRej = sqlite.prepare("SELECT suggested_payment_id, ignore_reason FROM bank_transactions WHERE id = 'btxn-rej'").get();
+  assert.equal(btxnAfterRej.suggested_payment_id, null);
+  assert.equal(btxnAfterRej.ignore_reason, null);
+
+  // Batch 3 #19: After waiving, default re-add is blocked (409), explicit reAddAfterWaive with reason succeeds (200)
+  assert.equal(
+    (
+      await req("/api/billing/bills/bill-waive-race/adjust", "POST", treas5, {
+        penaltyDeltaPaise: 10000,
+        reason: "Should be blocked without flag",
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await req("/api/billing/bills/bill-waive-race/adjust", "POST", treas5, {
+        penaltyDeltaPaise: 10000,
+        reason: "Waiver reversed",
+        reAddAfterWaive: true,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    sqlite.prepare("SELECT interest_paise FROM bills WHERE id = 'bill-waive-race'").get().interest_paise,
+    10000,
+  );
+
+  // Batch 3 #9: Approved opening baseline stores per-flat openingAppliedByFlat in totals_json
+  const obTotals = JSON.parse(
+    sqlite.prepare("SELECT totals_json FROM month_closings WHERE id = ?").get(obReProp.data.id).totals_json,
+  );
+  assert.equal(obTotals.openingAppliedByFlat.p102, 50000);
 });

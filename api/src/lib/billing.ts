@@ -437,20 +437,33 @@ export async function verifyAndAllocatePayment(
     const snapItems: Array<{ description: string; amountPaise: number }> = [];
 
     if (firstAlloc) {
-      snapPeriod =
-        allocResults.length === 1
-          ? firstAlloc.bill.period
-          : allocResults.map((a) => a.bill.period).join(", ");
-      snapBillTotalPaise = allocResults.reduce(
-        (s, a) => s + a.bill.totalPaise + a.bill.arrearsPaise + a.bill.interestPaise,
-        0,
+      const sortedAllocs = [...allocResults].sort((a, b) =>
+        a.bill.period.localeCompare(b.bill.period),
       );
-      snapBillPaidPaise = allocResults.reduce((s, a) => s + a.bill.paidPaise + a.alloc, 0);
-      snapAdvanceAppliedPaise = allocResults.reduce((s, a) => s + a.bill.advanceAppliedPaise, 0);
-      snapPenaltyPaise = allocResults.reduce((s, a) => s + a.bill.interestPaise, 0);
+      snapPeriod =
+        sortedAllocs.length === 1
+          ? sortedAllocs[0].bill.period
+          : sortedAllocs.map((a) => a.bill.period).join(", ");
+
+      // Avoid double-counting prior unpaid arrears carried forward into subsequent allocated bills
+      let priorUnpaidBefore = 0;
+      snapBillTotalPaise = 0;
+      snapBillPaidPaise = 0;
+      snapAdvanceAppliedPaise = 0;
+      snapPenaltyPaise = 0;
+      for (const a of sortedAllocs) {
+        const b = a.bill;
+        const overlap = Math.min(b.arrearsPaise, priorUnpaidBefore);
+        const nonOverlappingArrears = Math.max(0, b.arrearsPaise - overlap);
+        snapBillTotalPaise += b.totalPaise + nonOverlappingArrears + b.interestPaise;
+        snapBillPaidPaise += b.paidPaise + a.alloc;
+        snapAdvanceAppliedPaise += b.advanceAppliedPaise;
+        snapPenaltyPaise += b.interestPaise;
+        priorUnpaidBefore += Math.max(0, b.totalPaise + b.arrearsPaise + b.interestPaise - b.paidPaise - overlap);
+      }
       snapBalanceRemainingPaise = Math.max(0, snapBillTotalPaise - snapBillPaidPaise);
 
-      for (const a of allocResults) {
+      for (const a of sortedAllocs) {
         const bItems = await db
           .select({
             description: sql<string>`COALESCE(${chargeHeads.name}, ${billItems.description})`,
@@ -461,7 +474,7 @@ export async function verifyAndAllocatePayment(
           .where(and(eq(billItems.societyId, opts.societyId), eq(billItems.billId, a.bill.id)));
         for (const it of bItems) {
           snapItems.push({
-            description: allocResults.length > 1 ? `[${a.bill.period}] ${it.description}` : it.description,
+            description: sortedAllocs.length > 1 ? `[${a.bill.period}] ${it.description}` : it.description,
             amountPaise: it.amountPaise,
           });
         }

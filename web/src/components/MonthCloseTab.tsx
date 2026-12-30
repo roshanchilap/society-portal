@@ -101,6 +101,19 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
     "reversal" | "advance_refund" | "advance_transfer" | "credit_adjustment" | "debit_adjustment"
   >("reversal");
   const [adjTargetPeriod, setAdjTargetPeriod] = useState("");
+  const [adjOriginalPaymentId, setAdjOriginalPaymentId] = useState("");
+  const [verifiedPayments, setVerifiedPayments] = useState<
+    Array<{
+      id: string;
+      flatId: string;
+      flatNo: string;
+      amountPaise: number;
+      method: string;
+      utr: string | null;
+      receiptNo: string | null;
+      period: string;
+    }>
+  >([]);
   const [adjAmountRupees, setAdjAmountRupees] = useState("");
   const [adjPaymentMode, setAdjPaymentMode] = useState<"bank" | "cash">("bank");
   const [paymentModeHints, setPaymentModeHints] = useState<Record<string, "bank" | "cash" | "mixed">>({});
@@ -139,6 +152,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
           closings: MonthClosingRecord[];
           adjustments: AdjustmentRecord[];
           paymentModeHints?: Record<string, "bank" | "cash" | "mixed">;
+          verifiedPayments?: typeof verifiedPayments;
         }>(`/billing/month-close?period=${encodeURIComponent(period)}`),
         apiRequest<{ flats: FlatOption[] }>("/flats"),
       ]);
@@ -147,6 +161,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       setClosings(mc.closings);
       setAdjustments(mc.adjustments);
       setPaymentModeHints(mc.paymentModeHints ?? {});
+      setVerifiedPayments(mc.verifiedPayments ?? []);
       setFlats(fl.flats);
       if (!adjFlatId && fl.flats.length > 0) setAdjFlatId(fl.flats[0].id);
     } catch (err) {
@@ -212,6 +227,8 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
 
   async function handleProposeOpeningBalances(e: FormEvent) {
     e.preventDefault();
+    if (actionBusy) return;
+    setActionBusy(true);
     try {
       const rows = flats.map((f) => ({
         flatId: f.id,
@@ -233,6 +250,8 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       onUpdated?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to propose opening balances");
+    } finally {
+      setActionBusy(false);
     }
   }
 
@@ -373,6 +392,9 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
         body: JSON.stringify({
           flatId: adjFlatId,
           ...(adjKind === "advance_transfer" && adjTargetFlatId ? { targetFlatId: adjTargetFlatId } : {}),
+          ...(adjKind === "reversal" && adjOriginalPaymentId
+            ? { originalPaymentId: adjOriginalPaymentId }
+            : {}),
           kind: adjKind,
           targetPeriod: adjTargetPeriod.trim() || undefined,
           openPeriod: period,
@@ -387,6 +409,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       setAdjAmountRupees("");
       setAdjReason("");
       setAdjTargetPeriod("");
+      setAdjOriginalPaymentId("");
       await loadData();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to propose adjustment");
@@ -863,6 +886,37 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                 </select>
               </div>
             )}
+            {adjKind === "reversal" && (
+              <div>
+                <label className={labelCls}>Original Payment (for reversal cap)</label>
+                <select
+                  value={adjOriginalPaymentId}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    setAdjOriginalPaymentId(pid);
+                    const matched = verifiedPayments.find((vp) => vp.id === pid);
+                    if (matched) {
+                      setAdjPaymentMode(matched.method === "cash" ? "cash" : "bank");
+                      if (!adjTargetPeriod && matched.period) setAdjTargetPeriod(matched.period);
+                    }
+                  }}
+                  className={inputCls}
+                >
+                  <option value="">-- Select payment --</option>
+                  {verifiedPayments
+                    .filter(
+                      (vp) =>
+                        vp.flatId === adjFlatId &&
+                        (!adjTargetPeriod.trim() || vp.period === adjTargetPeriod.trim()),
+                    )
+                    .map((vp) => (
+                      <option key={vp.id} value={vp.id}>
+                        {vp.receiptNo || vp.utr || vp.id.slice(0, 8)} · {fmtRs(vp.amountPaise)} ({vp.period || "-"})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
             {(adjKind === "reversal" || adjKind === "advance_refund") && (
               <div>
                 <label className={labelCls}>{t("monthClose.paymentMode")}</label>
@@ -1070,14 +1124,16 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
           <div className="flex justify-end gap-2">
             <button
               type="button"
+              disabled={actionBusy}
               onClick={() => setShowOpeningModal(false)}
-              className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+              className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50 dark:bg-slate-800 dark:text-slate-200"
             >
               {t("common.cancel")}
             </button>
             <button
               type="submit"
-              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+              disabled={actionBusy}
+              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               {t("monthClose.saveOpening")}
             </button>

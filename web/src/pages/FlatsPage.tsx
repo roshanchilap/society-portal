@@ -559,15 +559,19 @@ export default function FlatsPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        downloadCsv("member-temp-passwords.csv", [
-                          ["Flat", "Name", "Mobile", "Temporary Password"],
-                          ...importResult.credentials.map((c) => [
-                            c.flatNo,
-                            c.name,
-                            c.mobile,
-                            c.tempPassword,
-                          ]),
-                        ]);
+                        downloadCsv(
+                          "member-temp-passwords.csv",
+                          [
+                            ["Flat", "Name", "Mobile", "Temporary Password"],
+                            ...importResult.credentials.map((c) => [
+                              c.flatNo,
+                              c.name,
+                              c.mobile,
+                              c.tempPassword,
+                            ]),
+                          ],
+                          { rawText: true },
+                        );
                       }}
                       className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
                     >

@@ -174,6 +174,9 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
     );
     setTxns(sortedTxns);
     if (qRes.pagination) {
+      if (qRes.pagination.page > qRes.pagination.totalPages) {
+        setPage(qRes.pagination.totalPages);
+      }
       setPagination({
         ...qRes.pagination,
         hasMore: qRes.pagination.page < qRes.pagination.totalPages,
@@ -182,6 +185,9 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
       setPagination(null);
     }
     if (qRes.debitPagination) {
+      if (qRes.debitPagination.page > qRes.debitPagination.totalPages) {
+        setDebitPage(qRes.debitPagination.totalPages);
+      }
       setDebitPagination({
         ...qRes.debitPagination,
         hasMore: qRes.debitPagination.page < qRes.debitPagination.totalPages,
@@ -998,6 +1004,45 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                     <RotateCcw className="h-3.5 w-3.5" />
                     {t("recon.unmatchDebit")}
                   </button>
+                </div>
+              ))}
+          </div>
+        </section>
+      )}
+
+      {debitTxns.filter((d) => d.matchStatus === "ignored").length > 0 && (
+        <section className="space-y-3 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            {t("recon.ignoredDebits")} ({debitTxns.filter((d) => d.matchStatus === "ignored").length})
+          </h3>
+          <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
+            {debitTxns
+              .filter((d) => d.matchStatus === "ignored")
+              .map((d) => (
+                <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-rose-600 dark:text-rose-400">
+                        -{formatCurrency(d.amountPaise, lang)}
+                      </span>
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        {d.ignoreReason || "ignored"}
+                      </span>
+                      <span className="text-slate-400">{d.txnDate}</span>
+                    </div>
+                    <p className="truncate text-slate-500 dark:text-slate-400">{d.narration}</p>
+                  </div>
+                  {(d.ignoreReason === "other" || d.ignoreReason === "debit_txn") && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleUnignore(d.id)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-500/15 dark:text-indigo-300"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      {t("recon.unignore")}
+                    </button>
+                  )}
                 </div>
               ))}
           </div>
