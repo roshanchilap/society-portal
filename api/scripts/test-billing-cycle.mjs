@@ -1441,4 +1441,118 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
   const mcFebExp = (await req("/api/billing/month-close?period=2027-02", "GET", chair5)).data.livePreview;
   assert.equal(mcJanExp.totals.totalExpensesPaise, 0);
   assert.equal(mcFebExp.totals.totalExpensesPaise, 40000);
+
+  // Final audit-proof tests:
+  // 1) Failure injection on opening-balance approve -> ZERO money moved, retry succeeds once
+  const obFail = await req("/api/billing/opening-balances/propose", "POST", treas5, {
+    period: "2026-11",
+    bankBalancePaise: 5000,
+    cashBalancePaise: 0,
+    rows: [{ flatId: "p103", advancePaise: 30000 }],
+  });
+  assert.equal(obFail.status, 201);
+  sqlite.exec(`
+    CREATE TRIGGER fail_ob_approve AFTER INSERT ON audit_log
+    WHEN NEW.action = 'month_close.approve' AND NEW.entity_id = '${obFail.data.id}'
+    BEGIN
+      SELECT RAISE(ABORT, 'injected_ob_failure');
+    END;
+  `);
+  const obFailRes = await req(`/api/billing/month-close/${obFail.data.id}/approve`, "POST", chair5);
+  assert.notEqual(obFailRes.status, 200);
+  assert.equal(sqlite.prepare("SELECT advance_paise FROM flats WHERE id = 'p103'").get().advance_paise, 0);
+  assert.equal(sqlite.prepare("SELECT status FROM month_closings WHERE id = ?").get(obFail.data.id).status, "proposed");
+  sqlite.exec("DROP TRIGGER fail_ob_approve;");
+  assert.equal((await req(`/api/billing/month-close/${obFail.data.id}/approve`, "POST", chair5)).status, 200);
+  assert.equal(sqlite.prepare("SELECT advance_paise FROM flats WHERE id = 'p103'").get().advance_paise, 30000);
+
+  // 2) Failure injection on advance_transfer -> source NOT deducted, target NOT credited, retry succeeds
+  sqlite.exec(`
+    INSERT INTO flats (id, society_id, flat_no, floor, type, area_sqft) VALUES ('p104', 'soc5', '104', 1, '1BHK', 650);
+  `);
+  const trFail = await req("/api/billing/adjustments", "POST", treas5, {
+    flatId: "p103",
+    targetFlatId: "p104",
+    kind: "advance_transfer",
+    openPeriod: "2027-03",
+    amountPaise: 15000,
+    reason: "Fail injection transfer",
+  });
+  assert.equal(trFail.status, 201);
+  sqlite.exec(`
+    CREATE TRIGGER fail_tr_approve AFTER INSERT ON audit_log
+    WHEN NEW.action = 'billing.adjustment_approve' AND NEW.entity_id = '${trFail.data.id}'
+    BEGIN
+      SELECT RAISE(ABORT, 'injected_tr_failure');
+    END;
+  `);
+  const trFailRes = await req(`/api/billing/adjustments/${trFail.data.id}/approve`, "POST", chair5);
+  assert.notEqual(trFailRes.status, 200);
+  assert.equal(sqlite.prepare("SELECT advance_paise FROM flats WHERE id = 'p103'").get().advance_paise, 30000);
+  assert.equal(sqlite.prepare("SELECT status FROM billing_adjustments WHERE id = ?").get(trFail.data.id).status, "proposed");
+  sqlite.exec("DROP TRIGGER fail_tr_approve;");
+  assert.equal((await req(`/api/billing/adjustments/${trFail.data.id}/approve`, "POST", chair5)).status, 200);
+  assert.equal(sqlite.prepare("SELECT advance_paise FROM flats WHERE id = 'p103'").get().advance_paise, 15000);
+
+  // 3) Reversal cap per originalPaymentId: two ₹1,800 payments cannot allow ₹3,600 reversal against one
+  sqlite.exec(`
+    INSERT INTO payments (id, society_id, flat_id, amount_paise, method, utr, status, submitted_by, verified_by, verified_at, created_at) VALUES
+      ('pay-cap-1', 'soc5', 'p104', 180000, 'upi', '202703104001', 'verified', 'u5-treas', 'u5-chair', '2027-03-01T10:00:00.000Z', '${now}'),
+      ('pay-cap-2', 'soc5', 'p104', 180000, 'upi', '202703104002', 'verified', 'u5-treas', 'u5-chair', '2027-03-02T10:00:00.000Z', '${now}');
+  `);
+  const capOver = await req("/api/billing/adjustments", "POST", treas5, {
+    flatId: "p104",
+    kind: "reversal",
+    originalPaymentId: "pay-cap-1",
+    openPeriod: "2027-03",
+    amountPaise: 360000,
+    paymentMode: "bank",
+    reason: "Bypass attempt against single payment",
+  });
+  assert.equal(capOver.status, 409);
+
+  // 4) Concurrent auto-penalty run inserts ONLY ONE bill_items penalty row and sets interest_paise once
+  sqlite.exec(`
+    INSERT INTO bills (id, society_id, flat_id, period, bill_no, total_paise, arrears_paise, interest_paise, paid_paise, due_date, status, created_by, created_at)
+    VALUES ('bill-auto-pen-race', 'soc5', 'p104', '2026-10', '2026-10-104', 180000, 0, 0, 0, '2026-10-15', 'issued', 'u5-treas', '${now}');
+  `);
+  const [ap1, ap2] = await Promise.all([
+    req("/api/billing/penalties/run", "POST", treas5, { asOfDate: "2026-10-25" }),
+    req("/api/billing/penalties/run", "POST", treas5, { asOfDate: "2026-10-25" }),
+  ]);
+  assert.equal(ap1.status, 200);
+  assert.equal(ap2.status, 200);
+  assert.equal(
+    sqlite.prepare("SELECT interest_paise FROM bills WHERE id = 'bill-auto-pen-race'").get().interest_paise,
+    10000,
+  );
+  assert.equal(
+    sqlite
+      .prepare("SELECT count(*) AS c FROM bill_items WHERE bill_id = 'bill-auto-pen-race' AND description LIKE '%Penalty%'")
+      .get().c,
+    1,
+  );
+
+  // 5) Manual verify with bankTxnDate persists bank_txn_date on payment
+  const btdPay = await req("/api/billing/payments", "POST", treas5, {
+    flatId: "p104",
+    billId: "bill-auto-pen-race",
+    amountPaise: 50000,
+    method: "upi",
+    utr: "202610104099",
+  });
+  assert.equal(btdPay.status, 201);
+  assert.equal(
+    (
+      await req(`/api/billing/payments/${btdPay.data.payment.id}/verify`, "POST", chair5, {
+        action: "verify",
+        bankTxnDate: "2026-10-20",
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    sqlite.prepare("SELECT bank_txn_date FROM payments WHERE id = ?").get(btdPay.data.payment.id).bank_txn_date,
+    "2026-10-20",
+  );
 });

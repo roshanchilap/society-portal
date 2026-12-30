@@ -9,6 +9,7 @@ import ProtectedImage from "../components/ProtectedImage";
 import SupportChatModal from "../components/SupportChatModal";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatusBadge } from "../components/ui";
 import { formatAuditLog } from "../lib/auditFormat";
+import { downloadCsv } from "../lib/csvExport";
 import { formatDateTime } from "../lib/format";
 import { digitsOnly10, normalizeIndianMobile } from "../lib/phone";
 import { useScrollLock } from "../lib/useScrollLock";
@@ -162,18 +163,10 @@ export default function CommitteePage() {
             f.summary,
             log.actorName,
             log.actorRole ? translateRole(log.actorRole, lang) : "",
-          ].map((cell) => `"${String(cell).replace(/"/g, '""')}"`);
+          ];
         }),
       ];
-      const blob = new Blob([rows.map((r) => r.join(",")).join("\n")], {
-        type: "text/csv;charset=utf-8",
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `society-audit-log.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadCsv("society-audit-log.csv", rows);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }

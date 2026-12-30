@@ -325,6 +325,7 @@ export async function verifyAndAllocatePayment(
     amountPaise: number;
     verifiedBy: string;
     note?: string | null;
+    paymentMeta?: { method: string; utr: string | null; bankTxnDate?: string | null };
     skipPaymentClaim?: boolean;
     onContentionCheck?: () => Promise<void>;
     buildPreOps?: (ctx: { receiptNo: string; now: string }) => BatchItem<"sqlite">[];
@@ -391,7 +392,7 @@ export async function verifyAndAllocatePayment(
     }
 
     // Build frozen receipt snapshot at issue time
-    const [[socInfo], [flatInfo], [ownerInfo], [payMeta]] = await Promise.all([
+    const [[socInfo], [flatInfo], ownerRows, payMetaRows] = await Promise.all([
       db
         .select({
           name: societies.name,
@@ -404,17 +405,27 @@ export async function verifyAndAllocatePayment(
         .limit(1),
       db.select({ flatNo: flats.flatNo }).from(flats).where(eq(flats.id, opts.flatId)).limit(1),
       db
-        .select({ name: users.name })
+        .select({ name: users.name, role: societyMembers.role })
         .from(societyMembers)
         .innerJoin(users, eq(societyMembers.userId, users.id))
-        .where(and(eq(societyMembers.societyId, opts.societyId), eq(societyMembers.flatId, opts.flatId)))
-        .limit(1),
-      db
-        .select({ method: payments.method, utr: payments.utr })
-        .from(payments)
-        .where(eq(payments.id, opts.paymentId))
-        .limit(1),
+        .where(
+          and(
+            eq(societyMembers.societyId, opts.societyId),
+            eq(societyMembers.flatId, opts.flatId),
+            sql`${societyMembers.role} != 'tenant'`,
+          ),
+        ),
+      opts.paymentMeta
+        ? Promise.resolve([opts.paymentMeta])
+        : db
+            .select({ method: payments.method, utr: payments.utr, bankTxnDate: payments.bankTxnDate })
+            .from(payments)
+            .where(eq(payments.id, opts.paymentId))
+            .limit(1),
     ]);
+
+    const ownerRow = ownerRows.find((m) => m.role === "owner") ?? ownerRows[0];
+    const resolvedPayMeta = payMetaRows[0];
 
     const firstAlloc = allocResults[0];
     let snapBillTotalPaise = opts.amountPaise;
@@ -423,24 +434,38 @@ export async function verifyAndAllocatePayment(
     let snapPenaltyPaise = 0;
     let snapBalanceRemainingPaise = 0;
     let snapPeriod: string | null = null;
-    let snapItems: Array<{ description: string; amountPaise: number }> = [];
+    const snapItems: Array<{ description: string; amountPaise: number }> = [];
 
     if (firstAlloc) {
-      const b = firstAlloc.bill;
-      snapPeriod = b.period;
-      snapBillTotalPaise = b.totalPaise + b.arrearsPaise + b.interestPaise;
-      snapBillPaidPaise = b.paidPaise + firstAlloc.alloc;
-      snapAdvanceAppliedPaise = b.advanceAppliedPaise;
-      snapPenaltyPaise = b.interestPaise;
+      snapPeriod =
+        allocResults.length === 1
+          ? firstAlloc.bill.period
+          : allocResults.map((a) => a.bill.period).join(", ");
+      snapBillTotalPaise = allocResults.reduce(
+        (s, a) => s + a.bill.totalPaise + a.bill.arrearsPaise + a.bill.interestPaise,
+        0,
+      );
+      snapBillPaidPaise = allocResults.reduce((s, a) => s + a.bill.paidPaise + a.alloc, 0);
+      snapAdvanceAppliedPaise = allocResults.reduce((s, a) => s + a.bill.advanceAppliedPaise, 0);
+      snapPenaltyPaise = allocResults.reduce((s, a) => s + a.bill.interestPaise, 0);
       snapBalanceRemainingPaise = Math.max(0, snapBillTotalPaise - snapBillPaidPaise);
-      snapItems = await db
-        .select({
-          description: sql<string>`COALESCE(${chargeHeads.name}, ${billItems.description})`,
-          amountPaise: billItems.amountPaise,
-        })
-        .from(billItems)
-        .leftJoin(chargeHeads, eq(billItems.chargeHeadId, chargeHeads.id))
-        .where(and(eq(billItems.societyId, opts.societyId), eq(billItems.billId, b.id)));
+
+      for (const a of allocResults) {
+        const bItems = await db
+          .select({
+            description: sql<string>`COALESCE(${chargeHeads.name}, ${billItems.description})`,
+            amountPaise: billItems.amountPaise,
+          })
+          .from(billItems)
+          .leftJoin(chargeHeads, eq(billItems.chargeHeadId, chargeHeads.id))
+          .where(and(eq(billItems.societyId, opts.societyId), eq(billItems.billId, a.bill.id)));
+        for (const it of bItems) {
+          snapItems.push({
+            description: allocResults.length > 1 ? `[${a.bill.period}] ${it.description}` : it.description,
+            amountPaise: it.amountPaise,
+          });
+        }
+      }
     }
 
     const receiptSnapshotJson = JSON.stringify({
@@ -451,11 +476,11 @@ export async function verifyAndAllocatePayment(
       advanceAppliedPaise: snapAdvanceAppliedPaise,
       penaltyPaise: snapPenaltyPaise,
       balanceRemainingPaise: snapBalanceRemainingPaise,
-      method: payMeta?.method ?? "upi",
-      utr: payMeta?.utr ?? null,
-      date: now,
+      method: resolvedPayMeta?.method ?? "upi",
+      utr: resolvedPayMeta?.utr ?? null,
+      date: resolvedPayMeta?.bankTxnDate || now,
       flatNo: flatInfo?.flatNo ?? "",
-      ownerName: ownerInfo?.name || "Resident",
+      ownerName: ownerRow?.name || "Resident",
       period: snapPeriod,
       items: snapItems,
       society: socInfo ?? { name: "", address: "", city: "", registrationNo: null },
@@ -475,6 +500,7 @@ export async function verifyAndAllocatePayment(
             verifiedAt: now,
             receiptNo,
             receiptSnapshotJson,
+            ...(opts.paymentMeta?.bankTxnDate ? { bankTxnDate: opts.paymentMeta.bankTxnDate } : {}),
             ...(opts.note !== undefined ? { note: opts.note } : {}),
           })
           .where(and(eq(payments.id, opts.paymentId), eq(payments.status, "submitted"))),
@@ -653,24 +679,30 @@ export async function applyOverduePenaltiesForSociety(
     if (penalty <= 0) continue;
 
     const newInterest = bill.interestPaise + penalty;
-    await db.batch([
-      db
-        .update(bills)
-        .set({
-          interestPaise: newInterest,
-          status: "overdue",
-          penaltyAppliedAt: now,
-        })
-        .where(and(eq(bills.id, bill.id), isNull(bills.penaltyAppliedAt))),
-      db.insert(billItems).values({
-        id: newId(),
-        societyId,
-        billId: bill.id,
-        chargeHeadId: null,
-        description: "Late Payment Penalty",
-        amountPaise: penalty,
-      }),
-    ]);
+    try {
+      await db.batch([
+        db
+          .update(bills)
+          .set({
+            interestPaise: newInterest,
+            status: "overdue",
+            penaltyAppliedAt: now,
+          })
+          .where(and(eq(bills.id, bill.id), isNull(bills.penaltyAppliedAt))),
+        makeBatchGuard(db, societyId),
+        db.insert(billItems).values({
+          id: newId(),
+          societyId,
+          billId: bill.id,
+          chargeHeadId: null,
+          description: "Late Payment Penalty",
+          amountPaise: penalty,
+        }),
+      ]);
+    } catch (err) {
+      if ((err as Error).message.includes("malformed JSON")) continue;
+      throw err;
+    }
 
     await writeAuditLog(db, {
       societyId,

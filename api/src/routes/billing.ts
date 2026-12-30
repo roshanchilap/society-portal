@@ -920,11 +920,15 @@ billingRoutes.post("/payments", async (c) => {
 billingRoutes.post("/payments/:id/verify", requireRole("chairman", "treasurer"), async (c) => {
   const auth = c.get("auth");
   const paymentId = c.req.param("id");
-  const body = await c.req.json<{ action?: "verify" | "reject"; note?: string }>();
+  const body = await c.req.json<{ action?: "verify" | "reject"; note?: string; bankTxnDate?: string }>();
 
   if (body.action !== "verify" && body.action !== "reject") {
     return c.json({ error: "BAD_REQUEST", message: "action must be verify or reject" }, 400);
   }
+  const manualBankTxnDate =
+    body.bankTxnDate && /^\d{4}-\d{2}-\d{2}$/.test(body.bankTxnDate.trim())
+      ? body.bankTxnDate.trim()
+      : null;
 
   const db = drizzle(c.env.DB);
   const [payment] = await db
@@ -967,48 +971,60 @@ billingRoutes.post("/payments/:id/verify", requireRole("chairman", "treasurer"),
 
   const now = nowIso();
   if (body.action === "reject") {
-    const [rejectedRow] = await db
-      .update(payments)
-      .set({
-        status: "rejected",
-        verifiedBy: auth.sub,
-        verifiedAt: now,
-        note: body.note ?? payment.note,
-      })
-      .where(
-        and(
-          eq(payments.societyId, auth.societyId),
-          eq(payments.id, payment.id),
-          eq(payments.status, "submitted"),
-        ),
-      )
-      .returning({ id: payments.id });
-    if (!rejectedRow) {
-      return c.json({ error: "CONFLICT", message: "Payment already processed" }, 409);
+    const guard = db
+      .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
+      .from(societies)
+      .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
+    try {
+      await db.batch([
+        db
+          .update(payments)
+          .set({
+            status: "rejected",
+            verifiedBy: auth.sub,
+            verifiedAt: now,
+            note: body.note ?? payment.note,
+          })
+          .where(
+            and(
+              eq(payments.societyId, auth.societyId),
+              eq(payments.id, payment.id),
+              eq(payments.status, "submitted"),
+            ),
+          ),
+        guard,
+        db
+          .update(bankTransactions)
+          .set({
+            matchStatus: "unmatched",
+            matchConfidence: "none",
+            suggestedFlatId: null,
+            suggestedPaymentId: null,
+          })
+          .where(
+            and(
+              eq(bankTransactions.societyId, auth.societyId),
+              eq(bankTransactions.suggestedPaymentId, payment.id),
+              eq(bankTransactions.matchStatus, "suggested"),
+            ),
+          ),
+        db.insert(auditLog).values({
+          id: newId(),
+          societyId: auth.societyId,
+          userId: auth.sub,
+          action: "payment.reject",
+          entity: "payment",
+          entityId: payment.id,
+          diffJson: JSON.stringify({ amountPaise: payment.amountPaise, note: body.note }),
+          createdAt: now,
+        }),
+      ]);
+    } catch (err) {
+      if ((err as Error).message.includes("malformed JSON")) {
+        return c.json({ error: "CONFLICT", message: "Payment already processed" }, 409);
+      }
+      throw err;
     }
-    await db
-      .update(bankTransactions)
-      .set({
-        matchStatus: "unmatched",
-        matchConfidence: "none",
-        suggestedFlatId: null,
-        suggestedPaymentId: null,
-      })
-      .where(
-        and(
-          eq(bankTransactions.societyId, auth.societyId),
-          eq(bankTransactions.suggestedPaymentId, payment.id),
-          eq(bankTransactions.matchStatus, "suggested"),
-        ),
-      );
-    await writeAuditLog(db, {
-      societyId: auth.societyId,
-      userId: auth.sub,
-      action: "payment.reject",
-      entity: "payment",
-      entityId: payment.id,
-      diff: { amountPaise: payment.amountPaise, note: body.note },
-    });
     if (payment.submittedBy) {
       const pushJob = sendPushToUsers(c.env, auth.societyId, [payment.submittedBy], {
         title: "Payment Rejected",
@@ -1076,6 +1092,15 @@ billingRoutes.post("/payments/:id/verify", requireRole("chairman", "treasurer"),
     amountPaise: payment.amountPaise,
     verifiedBy: auth.sub,
     note: body.note ?? payment.note,
+    ...(manualBankTxnDate
+      ? {
+          paymentMeta: {
+            method: payment.method,
+            utr: payment.utr,
+            bankTxnDate: manualBankTxnDate,
+          },
+        }
+      : {}),
     buildPostOps: ({ receiptNo: rNo, allocatedPaise: allocP, advanceAddedPaise: advP, now: ts }) => [
       db.insert(auditLog).values({
         id: newId(),
@@ -1189,6 +1214,16 @@ billingRoutes.post("/payments/:id/reverse", requireRole("chairman", "treasurer")
     );
   }
 
+  if (payment.bankTxnDate && (await isPeriodClosed(db, auth.societyId, payment.bankTxnDate.slice(0, 7)))) {
+    return c.json(
+      {
+        error: "MONTH_CLOSED",
+        message: `Bank transaction month ${payment.bankTxnDate.slice(0, 7)} is closed. Book a correction in an open month instead.`,
+      },
+      409,
+    );
+  }
+
   const [matchedBankTxn] = await db
     .select()
     .from(bankTransactions)
@@ -1235,7 +1270,7 @@ billingRoutes.post("/payments/:id/reverse", requireRole("chairman", "treasurer")
         .update(bills)
         .set({
           paidPaise: sql`max(0, ${bills.paidPaise} - ${al.amountPaise})`,
-          status: nextStatus,
+          status: sql`CASE WHEN ${bills.status} = 'rolled_over' THEN 'rolled_over' WHEN max(0, ${bills.paidPaise} - ${al.amountPaise}) >= ${bills.totalPaise} + ${bills.arrearsPaise} + ${bills.interestPaise} THEN 'paid' WHEN max(0, ${bills.paidPaise} - ${al.amountPaise}) > 0 THEN 'part_paid' ELSE 'issued' END`,
         })
         .where(eq(bills.id, b.id)),
     );
@@ -1279,6 +1314,8 @@ billingRoutes.post("/payments/:id/reverse", requireRole("chairman", "treasurer")
         .set({
           matchStatus: "unmatched",
           matchConfidence: "none",
+          suggestedFlatId: null,
+          suggestedPaymentId: null,
           matchedFlatId: null,
           matchedPaymentId: null,
           matchedBy: null,
@@ -1291,7 +1328,7 @@ billingRoutes.post("/payments/:id/reverse", requireRole("chairman", "treasurer")
         .where(and(eq(bankImports.societyId, auth.societyId), eq(bankImports.id, matchedBankTxn.importId))),
     );
     if (matchedBankTxn.payerKey) {
-      const normPayer = matchedBankTxn.payerKey.trim().toLowerCase();
+      const normPayer = matchedBankTxn.payerKey.trim().toLowerCase().slice(0, 120);
       ops.push(
         db
           .delete(payerMappings)
@@ -1471,6 +1508,8 @@ billingRoutes.get("/payments/:id/receipt", async (c) => {
   return c.json({
     receipt: {
       receiptNo: payment.receiptNo,
+      frozen: false,
+      legacy: true,
       amountPaise: payment.amountPaise,
       billTotalPaise,
       billPaidPaise,
@@ -1583,10 +1622,9 @@ async function buildMonthSnapshot(
   let cashInflowPaise = 0;
 
   for (const p of verifiedPayments) {
-    if (activeFlatIds.has(p.flatId)) {
-      collectedByFlat.set(p.flatId, (collectedByFlat.get(p.flatId) ?? 0) + p.amountPaise);
-      totalCollectedPaise += p.amountPaise;
-    }
+    if (!activeFlatIds.has(p.flatId)) continue;
+    collectedByFlat.set(p.flatId, (collectedByFlat.get(p.flatId) ?? 0) + p.amountPaise);
+    totalCollectedPaise += p.amountPaise;
     if (p.method === "cash") cashInflowPaise += p.amountPaise;
     else bankInflowPaise += p.amountPaise;
   }
@@ -1703,7 +1741,7 @@ async function buildMonthSnapshot(
     }
     for (const pRow of allVerified) {
       const linkedPeriod = pRow.billId ? billPeriodById.get(pRow.billId) : undefined;
-      const pPeriod = linkedPeriod || (pRow.verifiedAt || pRow.createdAt).slice(0, 7);
+      const pPeriod = pRow.bankTxnDate ? pRow.bankTxnDate.slice(0, 7) : linkedPeriod || (pRow.verifiedAt || pRow.createdAt).slice(0, 7);
       if (pPeriod >= period) {
         const over = Math.max(0, pRow.amountPaise - (allAllocMap.get(pRow.id) ?? 0));
         if (over > 0) addDelta(pRow.flatId, over);
@@ -2147,6 +2185,10 @@ billingRoutes.post("/opening-balances/propose", requireRole("chairman", "treasur
     bankBalancePaise,
     cashBalancePaise,
   };
+  const snapshotHash = await computeSnapshotHash(
+    totals as unknown as Record<string, unknown>,
+    flatSnapshots,
+  );
 
   const nextVersion = existing.length > 0 ? existing[0].version + 1 : 1;
   const id = newId();
@@ -2158,7 +2200,7 @@ billingRoutes.post("/opening-balances/propose", requireRole("chairman", "treasur
     period,
     version: nextVersion,
     status: "proposed",
-    totalsJson: JSON.stringify(totals),
+    totalsJson: JSON.stringify({ ...totals, snapshotHash }),
     flatSnapshotsJson: JSON.stringify(flatSnapshots),
     proposedBy: auth.sub,
     proposedAt: now,
@@ -2264,23 +2306,28 @@ billingRoutes.post("/month-close/:id/approve", requireRole("chairman", "treasure
     ? JSON.stringify({ ...totals, openingAppliedAt: now })
     : closing.totalsJson;
 
-  const [claimedClose] = await db
-    .update(monthClosings)
-    .set({ status: "approved", approvedBy: auth.sub, approvedAt: now, totalsJson: updatedTotalsJson })
-    .where(
-      and(
-        eq(monthClosings.societyId, auth.societyId),
-        eq(monthClosings.id, id),
-        eq(monthClosings.status, "proposed"),
+  const guard = db
+    .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
+    .from(societies)
+    .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
+
+  // Single atomic db.batch: claim + guard (including totalsJson match) + opening bills/advance deltas + audit
+  const batchStmts: BatchItem<"sqlite">[] = [
+    db
+      .update(monthClosings)
+      .set({ status: "approved", approvedBy: auth.sub, approvedAt: now, totalsJson: updatedTotalsJson })
+      .where(
+        and(
+          eq(monthClosings.societyId, auth.societyId),
+          eq(monthClosings.id, id),
+          eq(monthClosings.status, "proposed"),
+          eq(monthClosings.totalsJson, closing.totalsJson),
+        ),
       ),
-    )
-    .returning({ id: monthClosings.id });
-  if (!claimedClose) {
-    return c.json({ error: "CONFLICT", message: "Closing is already processed" }, 409);
-  }
+    guard,
+  ];
 
   if (totals.isOpeningBaseline) {
-    // Check prior superseded opening-baseline closing for this period so reopen + re-approve applies delta only
     const priorClosings = await db
       .select({
         id: monthClosings.id,
@@ -2323,7 +2370,6 @@ billingRoutes.post("/month-close/:id/approve", requireRole("chairman", "treasure
     const billByFlat = new Map(existingPeriodBills.map((b) => [b.flatId, b]));
     const dueDate = getLastDayOfMonth(closing.period);
 
-    const batchStmts: BatchItem<"sqlite">[] = [];
     for (const f of flatSnapshots) {
       const existingBill = billByFlat.get(f.flatId);
       if (f.closingArrearsPaise > 0 && !existingBill) {
@@ -2354,6 +2400,17 @@ billingRoutes.post("/month-close/:id/approve", requireRole("chairman", "treasure
           db
             .update(bills)
             .set({ arrearsPaise: f.closingArrearsPaise })
+            .where(and(eq(bills.id, existingBill.id), eq(bills.paidPaise, 0))),
+        );
+      } else if (existingBill && existingBill.paidPaise > 0) {
+        // Explicitly avoid silently dropping arrears on part-paid opening bill: update arrears safely
+        batchStmts.push(
+          db
+            .update(bills)
+            .set({
+              arrearsPaise: f.closingArrearsPaise,
+              status: sql`CASE WHEN ${bills.paidPaise} >= ${bills.totalPaise} + ${f.closingArrearsPaise} + ${bills.interestPaise} THEN 'paid' ELSE 'part_paid' END`,
+            })
             .where(eq(bills.id, existingBill.id)),
         );
       }
@@ -2371,28 +2428,48 @@ billingRoutes.post("/month-close/:id/approve", requireRole("chairman", "treasure
         batchStmts.push(
           db
             .update(flats)
-            .set({ advancePaise: sql`max(0, ${flats.advancePaise} - ${reduce})` })
-            .where(and(eq(flats.societyId, auth.societyId), eq(flats.id, f.flatId))),
+            .set({ advancePaise: sql`${flats.advancePaise} - ${reduce}` })
+            .where(
+              and(
+                eq(flats.societyId, auth.societyId),
+                eq(flats.id, f.flatId),
+                sql`${flats.advancePaise} >= ${reduce}`,
+              ),
+            ),
+          guard,
         );
       }
     }
-    if (batchStmts.length > 0) {
-      await db.batch(batchStmts as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
-    }
   }
 
-  await writeAuditLog(db, {
-    societyId: auth.societyId,
-    userId: auth.sub,
-    action: "month_close.approve",
-    entity: "month_closing",
-    entityId: id,
-    diff: {
-      actorRole: auth.role,
-      period: closing.period,
-      version: closing.version,
-    },
-  });
+  batchStmts.push(
+    db.insert(auditLog).values({
+      id: newId(),
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "month_close.approve",
+      entity: "month_closing",
+      entityId: id,
+      diffJson: JSON.stringify({
+        actorRole: auth.role,
+        period: closing.period,
+        version: closing.version,
+      }),
+      createdAt: now,
+    }),
+  );
+
+  try {
+    await db.batch(batchStmts as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
+  } catch (err) {
+    if ((err as Error).message.includes("malformed JSON")) {
+      return c.json(
+        { error: "CONFLICT", message: "Closing already processed, snapshot changed, or insufficient advance for negative delta." },
+        409,
+      );
+    }
+    throw err;
+  }
 
   return c.json({ ok: true, status: "approved" });
 });
@@ -2809,34 +2886,56 @@ billingRoutes.post("/month-close/:id/recalculate", requireRole("chairman"), asyn
   }
 
   const snapshot = await buildMonthSnapshot(db, auth.societyId, closing.period);
+  const snapshotHash = await computeSnapshotHash(
+    snapshot.totals as unknown as Record<string, unknown>,
+    snapshot.flatSnapshots,
+  );
   const now = nowIso();
   const nextVersion = closing.version + 1;
   const newIdVal = newId();
+  const guard = db
+    .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
+    .from(societies)
+    .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
 
-  await db.batch([
-    db
-      .update(monthClosings)
-      .set({
-        status: "superseded",
-        reopenedBy: auth.sub,
-        reopenedAt: now,
-        reopenReason: reason,
-      })
-      .where(eq(monthClosings.id, id)),
-    db.insert(monthClosings).values({
-      id: newIdVal,
-      societyId: auth.societyId,
-      period: closing.period,
-      version: nextVersion,
-      status: "approved",
-      totalsJson: JSON.stringify(snapshot.totals),
-      flatSnapshotsJson: JSON.stringify(snapshot.flatSnapshots),
-      proposedBy: closing.proposedBy,
-      proposedAt: closing.proposedAt,
-      approvedBy: auth.sub,
-      approvedAt: now,
-    }),
-  ]);
+  try {
+    await db.batch([
+      db
+        .update(monthClosings)
+        .set({
+          status: "superseded",
+          reopenedBy: auth.sub,
+          reopenedAt: now,
+          reopenReason: reason,
+        })
+        .where(
+          and(
+            eq(monthClosings.societyId, auth.societyId),
+            eq(monthClosings.id, id),
+            eq(monthClosings.status, "approved"),
+          ),
+        ),
+      guard,
+      db.insert(monthClosings).values({
+        id: newIdVal,
+        societyId: auth.societyId,
+        period: closing.period,
+        version: nextVersion,
+        status: "approved",
+        totalsJson: JSON.stringify({ ...snapshot.totals, snapshotHash }),
+        flatSnapshotsJson: JSON.stringify(snapshot.flatSnapshots),
+        proposedBy: closing.proposedBy,
+        proposedAt: closing.proposedAt,
+        approvedBy: auth.sub,
+        approvedAt: now,
+      }),
+    ]);
+  } catch (err) {
+    if ((err as Error).message.includes("malformed JSON")) {
+      return c.json({ error: "CONFLICT", message: "Closing already superseded or reopened" }, 409);
+    }
+    throw err;
+  }
 
   await writeAuditLog(db, {
     societyId: auth.societyId,
@@ -3023,7 +3122,11 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
           eq(billingAdjustments.flatId, flat.id),
           eq(billingAdjustments.kind, "reversal"),
           inArray(billingAdjustments.status, ["proposed", "approved"]),
-          ...(targetPeriod ? [eq(billingAdjustments.targetPeriod, targetPeriod)] : []),
+          ...(origPayment
+            ? [eq(billingAdjustments.originalPaymentId, origPayment.id)]
+            : targetPeriod
+              ? [eq(billingAdjustments.targetPeriod, targetPeriod)]
+              : []),
         ),
       );
     const alreadyReversedPaise = existingReversals.reduce((s, r) => s + r.amountPaise, 0);
@@ -3047,6 +3150,7 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
     kind: body.kind,
     targetPeriod,
     openPeriod,
+    originalPaymentId: body.kind === "reversal" && body.originalPaymentId ? body.originalPaymentId : null,
     amountPaise,
     paymentMode: resolvedPaymentMode,
     reason,
@@ -3173,20 +3277,32 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
       return c.json({ error: "CONFLICT", message: "Insufficient advance balance on flat" }, 409);
     }
     if (adj.kind === "reversal") {
-      const verifiedRows = await db
-        .select({ amountPaise: payments.amountPaise })
-        .from(payments)
-        .leftJoin(bills, eq(payments.billId, bills.id))
-        .where(
-          and(
-            eq(payments.societyId, auth.societyId),
-            eq(payments.flatId, flat.id),
-            eq(payments.status, "verified"),
-            ...(adj.targetPeriod
-              ? [or(eq(bills.period, adj.targetPeriod), like(payments.verifiedAt, `${adj.targetPeriod}%`), like(payments.bankTxnDate, `${adj.targetPeriod}%`))]
-              : []),
-          ),
-        );
+      const verifiedRows = adj.originalPaymentId
+        ? await db
+            .select({ amountPaise: payments.amountPaise })
+            .from(payments)
+            .where(
+              and(
+                eq(payments.societyId, auth.societyId),
+                eq(payments.flatId, flat.id),
+                eq(payments.id, adj.originalPaymentId),
+                eq(payments.status, "verified"),
+              ),
+            )
+        : await db
+            .select({ amountPaise: payments.amountPaise })
+            .from(payments)
+            .leftJoin(bills, eq(payments.billId, bills.id))
+            .where(
+              and(
+                eq(payments.societyId, auth.societyId),
+                eq(payments.flatId, flat.id),
+                eq(payments.status, "verified"),
+                ...(adj.targetPeriod
+                  ? [or(eq(bills.period, adj.targetPeriod), like(payments.verifiedAt, `${adj.targetPeriod}%`), like(payments.bankTxnDate, `${adj.targetPeriod}%`))]
+                  : []),
+              ),
+            );
       const totalVerifiedPaise = verifiedRows.reduce((s, p) => s + p.amountPaise, 0);
       const approvedReversals = await db
         .select({ amountPaise: billingAdjustments.amountPaise })
@@ -3197,7 +3313,11 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
             eq(billingAdjustments.flatId, flat.id),
             eq(billingAdjustments.kind, "reversal"),
             eq(billingAdjustments.status, "approved"),
-            ...(adj.targetPeriod ? [eq(billingAdjustments.targetPeriod, adj.targetPeriod)] : []),
+            ...(adj.originalPaymentId
+              ? [eq(billingAdjustments.originalPaymentId, adj.originalPaymentId)]
+              : adj.targetPeriod
+                ? [eq(billingAdjustments.targetPeriod, adj.targetPeriod)]
+                : []),
           ),
         );
       const alreadyApprovedPaise = approvedReversals.reduce((s, r) => s + r.amountPaise, 0);
@@ -3210,64 +3330,60 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
     }
   }
 
-  const [claimedAdj] = await db
-    .update(billingAdjustments)
-    .set({ status: "approved", approvedBy: auth.sub, approvedAt: nowIso() })
-    .where(
-      and(
-        eq(billingAdjustments.societyId, auth.societyId),
-        eq(billingAdjustments.id, id),
-        eq(billingAdjustments.status, "proposed"),
+  const now = nowIso();
+  const guard = db
+    .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
+    .from(societies)
+    .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
+
+  // Precompute all adjustment effects and execute atomically in ONE db.batch
+  const adjBatch: BatchItem<"sqlite">[] = [
+    db
+      .update(billingAdjustments)
+      .set({ status: "approved", approvedBy: auth.sub, approvedAt: now })
+      .where(
+        and(
+          eq(billingAdjustments.societyId, auth.societyId),
+          eq(billingAdjustments.id, id),
+          eq(billingAdjustments.status, "proposed"),
+        ),
       ),
-    )
-    .returning({ id: billingAdjustments.id });
-  if (!claimedAdj) {
-    return c.json({ error: "CONFLICT", message: "Adjustment already processed" }, 409);
-  }
+    guard,
+  ];
 
   if (flat) {
     if (adj.kind === "advance_refund") {
-      const [deducted] = await db
-        .update(flats)
-        .set({ advancePaise: sql`${flats.advancePaise} - ${adj.amountPaise}` })
-        .where(
-          and(
-            eq(flats.societyId, auth.societyId),
-            eq(flats.id, flat.id),
-            sql`${flats.advancePaise} >= ${adj.amountPaise}`,
+      oldBalancePaise = flat.advancePaise;
+      newBalancePaise = flat.advancePaise - adj.amountPaise;
+      adjBatch.push(
+        db
+          .update(flats)
+          .set({ advancePaise: sql`${flats.advancePaise} - ${adj.amountPaise}` })
+          .where(
+            and(
+              eq(flats.societyId, auth.societyId),
+              eq(flats.id, flat.id),
+              sql`${flats.advancePaise} >= ${adj.amountPaise}`,
+            ),
           ),
-        )
-        .returning({ advancePaise: flats.advancePaise });
-      if (!deducted) {
-        await db
-          .update(billingAdjustments)
-          .set({ status: "proposed", approvedBy: null, approvedAt: null })
-          .where(eq(billingAdjustments.id, id));
-        return c.json({ error: "CONFLICT", message: "Insufficient advance balance on flat" }, 409);
-      }
-      newBalancePaise = deducted.advancePaise;
-      oldBalancePaise = deducted.advancePaise + adj.amountPaise;
+        guard,
+      );
     } else if (adj.kind === "advance_transfer" && targetFlatRow) {
-      const [deducted] = await db
-        .update(flats)
-        .set({ advancePaise: sql`${flats.advancePaise} - ${adj.amountPaise}` })
-        .where(
-          and(
-            eq(flats.societyId, auth.societyId),
-            eq(flats.id, flat.id),
-            sql`${flats.advancePaise} >= ${adj.amountPaise}`,
+      oldBalancePaise = flat.advancePaise;
+      newBalancePaise = flat.advancePaise - adj.amountPaise;
+      adjBatch.push(
+        db
+          .update(flats)
+          .set({ advancePaise: sql`${flats.advancePaise} - ${adj.amountPaise}` })
+          .where(
+            and(
+              eq(flats.societyId, auth.societyId),
+              eq(flats.id, flat.id),
+              sql`${flats.advancePaise} >= ${adj.amountPaise}`,
+            ),
           ),
-        )
-        .returning({ advancePaise: flats.advancePaise });
-      if (!deducted) {
-        await db
-          .update(billingAdjustments)
-          .set({ status: "proposed", approvedBy: null, approvedAt: null })
-          .where(eq(billingAdjustments.id, id));
-        return c.json({ error: "CONFLICT", message: "Insufficient advance balance on flat" }, 409);
-      }
-      newBalancePaise = deducted.advancePaise;
-      oldBalancePaise = deducted.advancePaise + adj.amountPaise;
+        guard,
+      );
 
       const [targetOpenBill] = await db
         .select()
@@ -3285,29 +3401,42 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
         const due = targetOpenBill.totalPaise + targetOpenBill.arrearsPaise + targetOpenBill.interestPaise;
         targetOldBalancePaise = Math.max(0, due - targetOpenBill.paidPaise);
         const applied = Math.min(adj.amountPaise, targetOldBalancePaise);
-        const nextPaid = targetOpenBill.paidPaise + applied;
-        targetNewBalancePaise = Math.max(0, due - nextPaid);
-        const nextStatus = nextPaid >= due ? "paid" : nextPaid > 0 ? "part_paid" : "issued";
-        await db
-          .update(bills)
-          .set({ paidPaise: nextPaid, status: nextStatus })
-          .where(eq(bills.id, targetOpenBill.id));
+        targetNewBalancePaise = Math.max(0, targetOldBalancePaise - applied);
+        adjBatch.push(
+          db
+            .update(bills)
+            .set({
+              paidPaise: sql`${bills.paidPaise} + ${applied}`,
+              status: sql`CASE WHEN ${bills.paidPaise} + ${applied} >= ${due} THEN 'paid' ELSE 'part_paid' END`,
+            })
+            .where(
+              and(
+                eq(bills.id, targetOpenBill.id),
+                eq(bills.paidPaise, targetOpenBill.paidPaise),
+              ),
+            ),
+          guard,
+        );
         const leftover = adj.amountPaise - applied;
         if (leftover > 0) {
           advanceDeltaPaise = leftover;
-          await db
-            .update(flats)
-            .set({ advancePaise: sql`${flats.advancePaise} + ${leftover}` })
-            .where(eq(flats.id, targetFlatRow.id));
+          adjBatch.push(
+            db
+              .update(flats)
+              .set({ advancePaise: sql`${flats.advancePaise} + ${leftover}` })
+              .where(eq(flats.id, targetFlatRow.id)),
+          );
         }
       } else {
         targetOldBalancePaise = targetFlatRow.advancePaise;
         targetNewBalancePaise = targetFlatRow.advancePaise + adj.amountPaise;
         advanceDeltaPaise = adj.amountPaise;
-        await db
-          .update(flats)
-          .set({ advancePaise: targetNewBalancePaise })
-          .where(eq(flats.id, targetFlatRow.id));
+        adjBatch.push(
+          db
+            .update(flats)
+            .set({ advancePaise: sql`${flats.advancePaise} + ${adj.amountPaise}` })
+            .where(eq(flats.id, targetFlatRow.id)),
+        );
       }
     } else if (adj.kind === "credit_adjustment") {
       const [openBill] = await db
@@ -3326,26 +3455,37 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
         const due = openBill.totalPaise + openBill.arrearsPaise + openBill.interestPaise;
         oldBalancePaise = Math.max(0, due - openBill.paidPaise);
         const applied = Math.min(adj.amountPaise, oldBalancePaise);
-        const nextPaid = openBill.paidPaise + applied;
-        newBalancePaise = Math.max(0, due - nextPaid);
-        const nextStatus = nextPaid >= due ? "paid" : nextPaid > 0 ? "part_paid" : "issued";
-        await db.update(bills).set({ paidPaise: nextPaid, status: nextStatus }).where(eq(bills.id, openBill.id));
+        newBalancePaise = Math.max(0, oldBalancePaise - applied);
+        adjBatch.push(
+          db
+            .update(bills)
+            .set({
+              paidPaise: sql`${bills.paidPaise} + ${applied}`,
+              status: sql`CASE WHEN ${bills.paidPaise} + ${applied} >= ${due} THEN 'paid' ELSE 'part_paid' END`,
+            })
+            .where(and(eq(bills.id, openBill.id), eq(bills.paidPaise, openBill.paidPaise))),
+          guard,
+        );
         const leftover = adj.amountPaise - applied;
         if (leftover > 0) {
           advanceDeltaPaise = leftover;
-          await db
-            .update(flats)
-            .set({ advancePaise: sql`${flats.advancePaise} + ${leftover}` })
-            .where(eq(flats.id, flat.id));
+          adjBatch.push(
+            db
+              .update(flats)
+              .set({ advancePaise: sql`${flats.advancePaise} + ${leftover}` })
+              .where(eq(flats.id, flat.id)),
+          );
         }
       } else {
         oldBalancePaise = flat.advancePaise;
         newBalancePaise = flat.advancePaise + adj.amountPaise;
         advanceDeltaPaise = adj.amountPaise;
-        await db
-          .update(flats)
-          .set({ advancePaise: newBalancePaise })
-          .where(eq(flats.id, flat.id));
+        adjBatch.push(
+          db
+            .update(flats)
+            .set({ advancePaise: sql`${flats.advancePaise} + ${adj.amountPaise}` })
+            .where(eq(flats.id, flat.id)),
+        );
       }
     } else if (adj.kind === "reversal") {
       const [openBill] = await db
@@ -3363,19 +3503,15 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
       if (openBill && openBill.status !== "rolled_over") {
         const due = openBill.totalPaise + openBill.arrearsPaise + openBill.interestPaise;
         oldBalancePaise = Math.max(0, due - openBill.paidPaise);
-        const nextArrears = openBill.arrearsPaise + adj.amountPaise;
-        const nextDue = openBill.totalPaise + nextArrears + openBill.interestPaise;
+        const nextDue = due + adj.amountPaise;
         newBalancePaise = Math.max(0, nextDue - openBill.paidPaise);
-        const nextStatus =
-          openBill.paidPaise >= nextDue
-            ? "paid"
-            : openBill.paidPaise > 0
-              ? "part_paid"
-              : "issued";
-        await db.batch([
+        adjBatch.push(
           db
             .update(bills)
-            .set({ arrearsPaise: nextArrears, status: nextStatus })
+            .set({
+              arrearsPaise: sql`${bills.arrearsPaise} + ${adj.amountPaise}`,
+              status: sql`CASE WHEN ${bills.paidPaise} >= ${bills.totalPaise} + ${bills.arrearsPaise} + ${adj.amountPaise} + ${bills.interestPaise} THEN 'paid' WHEN ${bills.paidPaise} > 0 THEN 'part_paid' ELSE 'issued' END`,
+            })
             .where(eq(bills.id, openBill.id)),
           db.insert(billItems).values({
             id: newId(),
@@ -3385,14 +3521,16 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
             description: `Closed-Month Reversal (${adj.reason})`,
             amountPaise: adj.amountPaise,
           }),
-        ]);
+        );
       } else {
         oldBalancePaise = flat.pendingDebitPaise;
         newBalancePaise = flat.pendingDebitPaise + adj.amountPaise;
-        await db
-          .update(flats)
-          .set({ pendingDebitPaise: sql`${flats.pendingDebitPaise} + ${adj.amountPaise}` })
-          .where(eq(flats.id, flat.id));
+        adjBatch.push(
+          db
+            .update(flats)
+            .set({ pendingDebitPaise: sql`${flats.pendingDebitPaise} + ${adj.amountPaise}` })
+            .where(eq(flats.id, flat.id)),
+        );
       }
     } else if (adj.kind === "debit_adjustment") {
       const [openBill] = await db
@@ -3409,16 +3547,15 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
       if (openBill && openBill.status !== "rolled_over") {
         const due = openBill.totalPaise + openBill.arrearsPaise + openBill.interestPaise;
         oldBalancePaise = Math.max(0, due - openBill.paidPaise);
-        const nextTotal = openBill.totalPaise + adj.amountPaise;
-        newBalancePaise = Math.max(0, nextTotal + openBill.arrearsPaise + openBill.interestPaise - openBill.paidPaise);
-        const nextStatus =
-          openBill.paidPaise >= nextTotal + openBill.arrearsPaise + openBill.interestPaise
-            ? "paid"
-            : openBill.paidPaise > 0
-              ? "part_paid"
-              : "issued";
-        await db.batch([
-          db.update(bills).set({ totalPaise: nextTotal, status: nextStatus }).where(eq(bills.id, openBill.id)),
+        newBalancePaise = Math.max(0, due + adj.amountPaise - openBill.paidPaise);
+        adjBatch.push(
+          db
+            .update(bills)
+            .set({
+              totalPaise: sql`${bills.totalPaise} + ${adj.amountPaise}`,
+              status: sql`CASE WHEN ${bills.paidPaise} >= ${bills.totalPaise} + ${adj.amountPaise} + ${bills.arrearsPaise} + ${bills.interestPaise} THEN 'paid' WHEN ${bills.paidPaise} > 0 THEN 'part_paid' ELSE 'issued' END`,
+            })
+            .where(eq(bills.id, openBill.id)),
           db.insert(billItems).values({
             id: newId(),
             societyId: auth.societyId,
@@ -3427,47 +3564,68 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
             description: `Adjustment (${adj.reason})`,
             amountPaise: adj.amountPaise,
           }),
-        ]);
+        );
       } else {
         oldBalancePaise = flat.pendingDebitPaise;
         newBalancePaise = flat.pendingDebitPaise + adj.amountPaise;
-        await db
-          .update(flats)
-          .set({ pendingDebitPaise: sql`${flats.pendingDebitPaise} + ${adj.amountPaise}` })
-          .where(eq(flats.id, flat.id));
+        adjBatch.push(
+          db
+            .update(flats)
+            .set({ pendingDebitPaise: sql`${flats.pendingDebitPaise} + ${adj.amountPaise}` })
+            .where(eq(flats.id, flat.id)),
+        );
       }
     }
   }
 
   if (advanceDeltaPaise > 0) {
-    await db
-      .update(billingAdjustments)
-      .set({ advanceDeltaPaise })
-      .where(eq(billingAdjustments.id, id));
+    adjBatch.push(
+      db
+        .update(billingAdjustments)
+        .set({ advanceDeltaPaise })
+        .where(eq(billingAdjustments.id, id)),
+    );
   }
 
-  await writeAuditLog(db, {
-    societyId: auth.societyId,
-    userId: auth.sub,
-    action: "billing.adjustment_approve",
-    entity: "billing_adjustment",
-    entityId: id,
-    diff: {
-      actorRole: auth.role,
-      flatNo: flat?.flatNo ?? null,
-      ...(targetFlatNo ? { targetFlatNo } : {}),
-      kind: adj.kind,
-      paymentMode: adj.paymentMode,
-      openPeriod: adj.openPeriod,
-      targetPeriod: adj.targetPeriod,
-      amountPaise: adj.amountPaise,
-      oldBalancePaise,
-      newBalancePaise,
-      ...(targetOldBalancePaise !== undefined ? { targetOldBalancePaise } : {}),
-      ...(targetNewBalancePaise !== undefined ? { targetNewBalancePaise } : {}),
-      reason: adj.reason,
-    },
-  });
+  adjBatch.push(
+    db.insert(auditLog).values({
+      id: newId(),
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "billing.adjustment_approve",
+      entity: "billing_adjustment",
+      entityId: id,
+      diffJson: JSON.stringify({
+        actorRole: auth.role,
+        flatNo: flat?.flatNo ?? null,
+        ...(targetFlatNo ? { targetFlatNo } : {}),
+        kind: adj.kind,
+        paymentMode: adj.paymentMode,
+        openPeriod: adj.openPeriod,
+        targetPeriod: adj.targetPeriod,
+        originalPaymentId: adj.originalPaymentId ?? null,
+        amountPaise: adj.amountPaise,
+        oldBalancePaise,
+        newBalancePaise,
+        ...(targetOldBalancePaise !== undefined ? { targetOldBalancePaise } : {}),
+        ...(targetNewBalancePaise !== undefined ? { targetNewBalancePaise } : {}),
+        reason: adj.reason,
+      }),
+      createdAt: now,
+    }),
+  );
+
+  try {
+    await db.batch(adjBatch as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
+  } catch (err) {
+    if ((err as Error).message.includes("malformed JSON")) {
+      return c.json(
+        { error: "CONFLICT", message: "Adjustment already processed or insufficient advance balance." },
+        409,
+      );
+    }
+    throw err;
+  }
 
   return c.json({ ok: true, status: "approved" });
 });

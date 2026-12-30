@@ -311,11 +311,11 @@ export async function transformMappedRows(
     } else if (amtIdx >= 0) {
       const rawAmt = row[amtIdx] || "";
       const signedPaise = parseIndianAmountPaise(rawAmt);
-      const flag = drCrIdx >= 0 ? (row[drCrIdx] || "").toLowerCase() : "";
-      if (signedPaise < 0 || /\b(dr|debit|withdraw)/.test(flag) || /(?:^|[^a-z])dr$/i.test(rawAmt.trim())) {
+      const flag = drCrIdx >= 0 ? (row[drCrIdx] || "").trim().toLowerCase() : "";
+      if (signedPaise < 0 || /^(d|dr|debit|withdraw)/.test(flag) || /(?:^|[^a-z])dr$/i.test(rawAmt.trim())) {
         direction = "debit";
         amountPaise = Math.abs(signedPaise);
-      } else if (/\b(cr|credit|deposit)/.test(flag) || /\bcr\b/i.test(rawAmt) || signedPaise > 0) {
+      } else if (/^(c|cr|credit|deposit)/.test(flag) || signedPaise > 0) {
         direction = "credit";
         amountPaise = Math.abs(signedPaise);
       }

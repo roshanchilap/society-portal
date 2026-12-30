@@ -106,7 +106,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
   const [paymentModeHints, setPaymentModeHints] = useState<Record<string, "bank" | "cash" | "mixed">>({});
   const [adjReason, setAdjReason] = useState("");
   const [reasonModal, setReasonModal] = useState<{
-    mode: "reject" | "reopen" | "reject_adj";
+    mode: "reject" | "reopen" | "reject_adj" | "recalculate";
     id: string;
   } | null>(null);
   const [modalReason, setModalReason] = useState("");
@@ -236,15 +236,10 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
     }
   }
 
-  async function handleRecalculateClose(id: string) {
-    try {
-      await apiRequest(`/billing/month-close/${id}/recalculate`, { method: "POST" });
-      toast.success(`Snapshot recalculated for ${period}`);
-      await loadData();
-      onUpdated?.();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to recalculate snapshot");
-    }
+  function handleRecalculateClose(id: string) {
+    if (actionBusy) return;
+    setModalReason("");
+    setReasonModal({ mode: "recalculate", id });
   }
 
   async function handleProposeClose() {
@@ -304,12 +299,13 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
 
   async function handleConfirmReasonModal(e: FormEvent) {
     e.preventDefault();
-    if (!reasonModal) return;
+    if (!reasonModal || actionBusy) return;
     const reason = modalReason.trim();
     if (!reason) {
       toast.error(t("billing.toastEnterReason"));
       return;
     }
+    setActionBusy(true);
     try {
       if (reasonModal.mode === "reject") {
         await apiRequest(`/billing/month-close/${reasonModal.id}/reject`, {
@@ -323,6 +319,12 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
           body: JSON.stringify({ reason }),
         });
         toast.success(t("monthClose.toastAdjRejected"));
+      } else if (reasonModal.mode === "recalculate") {
+        await apiRequest(`/billing/month-close/${reasonModal.id}/recalculate`, {
+          method: "POST",
+          body: JSON.stringify({ reason }),
+        });
+        toast.success(`Snapshot recalculated for ${period}`);
       } else {
         await apiRequest(`/billing/month-close/${reasonModal.id}/reopen`, {
           method: "POST",
@@ -336,6 +338,8 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       onUpdated?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Action failed");
+    } finally {
+      setActionBusy(false);
     }
   }
 
@@ -611,11 +615,12 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
             <>
               <button
                 type="button"
+                disabled={actionBusy || loading}
                 onClick={() => handleRecalculateClose(activeClosing.id)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Recalculate
+                {t("monthClose.recalculateBtn")}
               </button>
               <button
                 type="button"
@@ -1088,7 +1093,9 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
             ? t("monthClose.reasonTitleReject")
             : reasonModal?.mode === "reject_adj"
               ? t("monthClose.reasonTitleRejectAdj")
-              : t("monthClose.reasonTitleReopen")
+              : reasonModal?.mode === "recalculate"
+                ? t("monthClose.recalculateTitle")
+                : t("monthClose.reasonTitleReopen")
         }
         subtitle={`${t("receipt.period")}: ${formatPeriod(period, lang)}`}
         maxWidth="max-w-md"
@@ -1115,9 +1122,14 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
             </button>
             <button
               type="submit"
-              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+              disabled={actionBusy}
+              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
-              {reasonModal?.mode === "reopen" ? t("monthClose.reopenMonth") : t("monthClose.rejectClose")}
+              {reasonModal?.mode === "reopen"
+                ? t("monthClose.reopenMonth")
+                : reasonModal?.mode === "recalculate"
+                  ? t("monthClose.recalculateBtn")
+                  : t("monthClose.rejectClose")}
             </button>
           </div>
         </form>

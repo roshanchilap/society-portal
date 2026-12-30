@@ -400,6 +400,11 @@ export const TRANSLATIONS = {
     "recon.debitTxns": "Unmatched Debit Transactions",
     "recon.bankTally": "Bank Closing Balance Tally",
     "recon.confirm": "Confirm",
+    "recon.matchedCredits": "Matched Credits",
+    "recon.unmatchDebit": "Unmatch",
+    "recon.matchedDebits": "Matched Debits",
+    "monthClose.recalculateTitle": "Recalculate Snapshot",
+    "monthClose.recalculateBtn": "Recalculate",
 
     // Flats
     "flats.title": "Flats & Invites",
@@ -992,6 +997,11 @@ export const TRANSLATIONS = {
     "recon.debitTxns": "न जुळलेले खर्च व्यवहार (डेबिट)",
     "recon.bankTally": "बँक अखेरची शिल्लक ताळमेळ",
     "recon.confirm": "निश्चित करा",
+    "recon.matchedCredits": "जुळलेले जमा व्यवहार",
+    "recon.unmatchDebit": "जोडी वेगळी करा",
+    "recon.matchedDebits": "जुळलेले खर्च व्यवहार (डेबिट)",
+    "monthClose.recalculateTitle": "महिना आकडेवारी पुन्हा मोजा",
+    "monthClose.recalculateBtn": "पुन्हा मोजा",
 
     // Flats
     "flats.title": "फ्लॅट्स व आमंत्रणे",

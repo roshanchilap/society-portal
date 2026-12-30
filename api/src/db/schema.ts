@@ -619,6 +619,9 @@ export const bankTransactions = sqliteTable(
     matchedPaymentId: text("matched_payment_id").references(() => payments.id, {
       onDelete: "set null",
     }),
+    matchedExpenseId: text("matched_expense_id").references(() => expenses.id, {
+      onDelete: "set null",
+    }),
     ignoreReason: text("ignore_reason"),
     matchedBy: text("matched_by").references(() => users.id),
     matchedAt: text("matched_at"),
@@ -631,6 +634,9 @@ export const bankTransactions = sqliteTable(
     uniqueIndex("uq_bank_txn_matched_utr")
       .on(t.societyId, sql`lower(trim(${t.utr}))`)
       .where(sql`${t.utr} IS NOT NULL AND trim(${t.utr}) != '' AND ${t.matchStatus} = 'matched'`),
+    uniqueIndex("uq_bank_txn_matched_expense")
+      .on(t.societyId, t.matchedExpenseId)
+      .where(sql`${t.matchedExpenseId} IS NOT NULL AND ${t.matchStatus} = 'matched'`),
   ],
 );
 
@@ -691,6 +697,9 @@ export const billingAdjustments = sqliteTable(
     kind: text("kind").notNull(), // advance_refund | advance_transfer | reversal | credit_adjustment | debit_adjustment
     targetPeriod: text("target_period"),
     openPeriod: text("open_period").notNull(),
+    originalPaymentId: text("original_payment_id").references(() => payments.id, {
+      onDelete: "set null",
+    }),
     amountPaise: integer("amount_paise").notNull(),
     advanceDeltaPaise: integer("advance_delta_paise").notNull().default(0),
     paymentMode: text("payment_mode").notNull().default("bank"), // bank | cash

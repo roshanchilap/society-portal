@@ -1023,6 +1023,138 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
   const payerRow = qPayer.transactions.find((t) => t.utr === "955555555555");
   assert.equal(payerRow.payerKey, "realpayer@oksbi");
 
+  // Mixed hashes+rows payload rejected by preview (400)
+  assert.equal(
+    (
+      await req(
+        "/api/billing/reconciliation/preview",
+        "POST",
+        {
+          hashes: ["abc"],
+          rows: [{ txnDate: "2027-01-16", amountPaise: 1000, direction: "credit", narration: "Leak" }],
+        },
+        treasTok,
+      )
+    ).status,
+    400,
+  );
+
+  // Debit double-match 409 + unmatch-debit frees expense
+  const dblExpRes = await req(
+    "/api/expenses",
+    "POST",
+    { title: "Double Match Test", category: "repairs", amountPaise: 44000, expenseDate: "2026-12-27", paymentMode: "bank" },
+    treasTok,
+  );
+  const dblExpId = (await dblExpRes.json()).expense.id;
+  await req(`/api/expenses/${dblExpId}/review`, "POST", { action: "approve" }, chairTok);
+  await req(
+    "/api/billing/reconciliation/import",
+    "POST",
+    {
+      fileName: "dbl-debit.csv",
+      rows: [
+        { txnDate: "2026-12-27", amountPaise: 44000, direction: "debit", narration: "NEFT DBL 1" },
+        { txnDate: "2026-12-28", amountPaise: 44000, direction: "debit", narration: "NEFT DBL 2" },
+      ],
+    },
+    treasTok,
+  );
+  const qDbl = await (await req("/api/billing/reconciliation/queue?status=unmatched", "GET", null, treasTok)).json();
+  const dd1 = qDbl.debitTransactions.find((d) => d.narration.includes("NEFT DBL 1"));
+  const dd2 = qDbl.debitTransactions.find((d) => d.narration.includes("NEFT DBL 2"));
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${dd1.id}/match-debit`, "POST", { expenseId: dblExpId }, chairTok)).status,
+    200,
+  );
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${dd2.id}/match-debit`, "POST", { expenseId: dblExpId }, chairTok)).status,
+    409,
+  );
+  // Maker-checker: chairTok who matched cannot unmatch -> 403; treasTok unmatches -> 200
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${dd1.id}/unmatch-debit`, "POST", {}, chairTok)).status,
+    403,
+  );
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${dd1.id}/unmatch-debit`, "POST", {}, treasTok)).status,
+    200,
+  );
+  // Expense is now free again!
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${dd2.id}/match-debit`, "POST", { expenseId: dblExpId }, chairTok)).status,
+    200,
+  );
+
+  // Receipt snapshot test: recon-created payment spanning 2 bills on flat with both owner and tenant
+  // verifies actual method, utr, date (bankTxnDate), multi-bill items, and ownerName = owner (not tenant)
+  sqlite.exec(`
+    INSERT INTO flats (id, society_id, flat_no, floor, type, area_sqft, advance_paise) VALUES ('flat-rcpt', 'soc-a', '401', 4, '2BHK', 900, 0);
+    INSERT INTO users (id, mobile, name, password_hash, created_at) VALUES
+      ('u-rcpt-owner', '9700000001', 'Actual Owner', 'hash', '${now}'),
+      ('u-rcpt-tenant', '9700000002', 'Flat Tenant', 'hash', '${now}');
+    INSERT INTO society_members (id, society_id, user_id, flat_id, role, is_primary, valid_from) VALUES
+      ('m-rcpt-tenant', 'soc-a', 'u-rcpt-tenant', 'flat-rcpt', 'tenant', 0, '${now}'),
+      ('m-rcpt-owner', 'soc-a', 'u-rcpt-owner', 'flat-rcpt', 'owner', 1, '${now}');
+    INSERT INTO bills (id, society_id, flat_id, period, bill_no, total_paise, arrears_paise, interest_paise, paid_paise, due_date, status, created_by, created_at) VALUES
+      ('bill-rcpt-1', 'soc-a', 'flat-rcpt', '2026-11', '2026-11-401', 100000, 0, 0, 0, '2026-11-30', 'issued', 'u-chair', '${now}'),
+      ('bill-rcpt-2', 'soc-a', 'flat-rcpt', '2026-12', '2026-12-401', 120000, 0, 0, 0, '2026-12-31', 'issued', 'u-chair', '${now}');
+    INSERT INTO bill_items (id, society_id, bill_id, description, amount_paise) VALUES
+      ('bi-rcpt-1', 'soc-a', 'bill-rcpt-1', 'Nov Maintenance', 100000),
+      ('bi-rcpt-2', 'soc-a', 'bill-rcpt-2', 'Dec Maintenance', 120000);
+  `);
+  const impRcpt = await req(
+    "/api/billing/reconciliation/import",
+    "POST",
+    {
+      fileName: "rcpt-snap.csv",
+      rows: [
+        {
+          txnDate: "2026-12-18",
+          amountPaise: 220000,
+          direction: "credit",
+          narration: "UPI/966666666666/rcpt401@okicici/Maint",
+          utr: "966666666666",
+        },
+      ],
+    },
+    treasTok,
+  );
+  assert.equal(impRcpt.status, 201);
+  const impRcptId = (await impRcpt.json()).import.id;
+  const qRcpt = await (
+    await req(`/api/billing/reconciliation/queue?importId=${impRcptId}&page=1&limit=20`, "GET", null, treasTok)
+  ).json();
+  assert.ok(qRcpt.debitPagination);
+  assert.equal(typeof qRcpt.debitPagination.totalPages, "number");
+  const rcptTxn = qRcpt.transactions.find((t) => t.utr === "966666666666");
+  const rcptApp = await req(
+    `/api/billing/reconciliation/transactions/${rcptTxn.id}/approve`,
+    "POST",
+    { flatId: "flat-rcpt" },
+    chairTok,
+  );
+  assert.equal(rcptApp.status, 200);
+  const rcptPayId = (await rcptApp.json()).paymentId;
+  const rcptRes = await (await req(`/api/billing/payments/${rcptPayId}/receipt`, "GET", null, chairTok)).json();
+  const snap = rcptRes.receipt;
+  assert.equal(snap.utr, "966666666666");
+  assert.equal(snap.date, "2026-12-18");
+  assert.equal(snap.ownerName, "Actual Owner");
+  assert.ok(snap.method);
+  assert.equal(snap.items.length, 2);
+  assert.ok(snap.items.some((it) => it.description.includes("[2026-11]")));
+  assert.ok(snap.items.some((it) => it.description.includes("[2026-12]")));
+
+  // Cron handler smoke test: no FK error, no duplicate skip spam
+  const { runScheduledBilling } = await import(`file://${outFile.replace(/\\/g, "/")}`);
+  await runScheduledBilling(env, "2027-02-01");
+  await runScheduledBilling(env, "2027-02-02");
+  const skipLogs = sqlite
+    .prepare("SELECT count(*) AS c FROM audit_log WHERE society_id = 'soc-a' AND action = 'billing.cron_skip' AND entity_id = '2027-02'")
+    .get().c;
+  assert.ok(skipLogs <= 1);
+
   try {
     unlinkSync(outFile);
   } catch {

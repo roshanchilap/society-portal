@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { apiRequest } from "../api/client";
+import { downloadCsv } from "../lib/csvExport";
 import Modal from "../components/Modal";
 import MonthCloseTab from "../components/MonthCloseTab";
 import PaidReportModal from "../components/PaidReportModal";
@@ -461,38 +462,47 @@ export default function BillingPage() {
   }
 
   function exportDefaultersCsv() {
-    const header = "Flat,Unpaid Bills,Total Due (INR),Oldest Due Date,Periods\n";
-    const rows = defaulters
-      .map(
-        (d) =>
-          `"${d.flatNo}",${d.unpaidBillsCount},${(d.totalDuePaise / 100).toFixed(2)},"${d.oldestDueDate}","${d.periods.join(" ")}"`,
-      )
-      .join("\n");
-    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `defaulters-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const totalDue = defaulters.reduce((s, d) => s + d.totalDuePaise, 0);
+    downloadCsv(`defaulters-${new Date().toISOString().slice(0, 10)}.csv`, [
+      ["Flat", "Unpaid Bills", "Total Due (INR)", "Oldest Due Date", "Periods"],
+      ...defaulters.map((d) => [
+        d.flatNo,
+        d.unpaidBillsCount,
+        (d.totalDuePaise / 100).toFixed(2),
+        d.oldestDueDate,
+        d.periods.join(" "),
+      ]),
+      ["TOTAL", defaulters.reduce((s, d) => s + d.unpaidBillsCount, 0), (totalDue / 100).toFixed(2), "", ""],
+    ]);
   }
 
   function exportFilteredBillsCsv() {
-    const header =
-      "Flat,Period,Bill No,Base (INR),Arrears (INR),Penalty (INR),Paid (INR),Balance Due (INR),Status\n";
-    const rows = filteredBills
-      .map((b) => {
+    const sumBase = filteredBills.reduce((s, b) => s + b.totalPaise, 0);
+    const sumArr = filteredBills.reduce((s, b) => s + b.arrearsPaise, 0);
+    const sumPen = filteredBills.reduce((s, b) => s + b.interestPaise, 0);
+    const sumPaid = filteredBills.reduce((s, b) => s + b.paidPaise, 0);
+    const sumDue = filteredBills.reduce(
+      (s, b) => s + Math.max(0, b.totalPaise + b.arrearsPaise + b.interestPaise - b.paidPaise),
+      0,
+    );
+    downloadCsv(`bills-${billStatusFilter}-${billPeriodFilter}.csv`, [
+      ["Flat", "Period", "Bill No", "Base (INR)", "Arrears (INR)", "Penalty (INR)", "Paid (INR)", "Balance Due (INR)", "Status"],
+      ...filteredBills.map((b) => {
         const due = Math.max(0, b.totalPaise + b.arrearsPaise + b.interestPaise - b.paidPaise);
-        return `"${b.flatNo}","${b.period}","${b.billNo}",${(b.totalPaise / 100).toFixed(2)},${(b.arrearsPaise / 100).toFixed(2)},${(b.interestPaise / 100).toFixed(2)},${(b.paidPaise / 100).toFixed(2)},${(due / 100).toFixed(2)},"${b.status}"`;
-      })
-      .join("\n");
-    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `bills-${billStatusFilter}-${billPeriodFilter}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+        return [
+          b.flatNo,
+          b.period,
+          b.billNo,
+          (b.totalPaise / 100).toFixed(2),
+          (b.arrearsPaise / 100).toFixed(2),
+          (b.interestPaise / 100).toFixed(2),
+          (b.paidPaise / 100).toFixed(2),
+          (due / 100).toFixed(2),
+          b.status,
+        ];
+      }),
+      ["TOTAL", "", "", (sumBase / 100).toFixed(2), (sumArr / 100).toFixed(2), (sumPen / 100).toFixed(2), (sumPaid / 100).toFixed(2), (sumDue / 100).toFixed(2), ""],
+    ]);
     toast.success(`Exported ${filteredBills.length} bill record(s)`);
   }
 

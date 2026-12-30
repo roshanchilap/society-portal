@@ -17,6 +17,7 @@ import { apiRequest } from "../api/client";
 import ConfirmModal from "../components/ConfirmModal";
 import Modal from "../components/Modal";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatusBadge } from "../components/ui";
+import { downloadCsv } from "../lib/csvExport";
 import { digitsOnly10, INVALID_MOBILE_MSG, normalizeIndianMobile } from "../lib/phone";
 import { useAuthStore } from "../store/authStore";
 import { useT } from "../store/langStore";
@@ -558,19 +559,15 @@ export default function FlatsPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        const csv = [
-                          "Flat,Name,Mobile,Temporary Password",
-                          ...importResult.credentials.map(
-                            (c) => `${c.flatNo},"${c.name}",${c.mobile},${c.tempPassword}`,
-                          ),
-                        ].join("\n");
-                        const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement("a");
-                        a.href = url;
-                        a.download = "member-temp-passwords.csv";
-                        a.click();
-                        URL.revokeObjectURL(url);
+                        downloadCsv("member-temp-passwords.csv", [
+                          ["Flat", "Name", "Mobile", "Temporary Password"],
+                          ...importResult.credentials.map((c) => [
+                            c.flatNo,
+                            c.name,
+                            c.mobile,
+                            c.tempPassword,
+                          ]),
+                        ]);
                       }}
                       className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
                     >

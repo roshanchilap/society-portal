@@ -6,7 +6,7 @@ import {
   Upload,
   XCircle,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiRequest } from "../api/client";
 import {
   autoDetectMapping,
@@ -77,9 +77,12 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
   const t = useT();
 
   const [txns, setTxns] = useState<BankTxn[]>([]);
+  const loadSeqRef = useRef(0);
   const [page, setPage] = useState(1);
+  const [debitPage, setDebitPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState<"all" | "unmatched" | "suggested" | "matched" | "ignored">("all");
   const [pagination, setPagination] = useState<PaginationMeta | null>(null);
+  const [debitPagination, setDebitPagination] = useState<PaginationMeta | null>(null);
   const [ignoreReasonChoice, setIgnoreReasonChoice] = useState<Record<string, string>>({});
   const [debitTxns, setDebitTxns] = useState<
     Array<{
@@ -141,13 +144,19 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<BankImportBatch | null>(null);
 
-  async function loadQueue(nextPage = page, nextStatus = statusFilter) {
-    const params = new URLSearchParams({ page: String(nextPage), limit: "50" });
+  async function loadQueue(nextPage = page, nextStatus = statusFilter, nextDebitPage = debitPage) {
+    const seq = ++loadSeqRef.current;
+    const params = new URLSearchParams({
+      page: String(nextPage),
+      debitPage: String(nextDebitPage),
+      limit: "50",
+    });
     if (nextStatus !== "all") params.set("status", nextStatus);
     const [qRes, iRes] = await Promise.all([
       apiRequest<{
         transactions: BankTxn[];
         pagination?: { page: number; limit: number; total: number; totalPages: number };
+        debitPagination?: { page: number; limit: number; total: number; totalPages: number };
         debitTransactions?: typeof debitTxns;
         bankExpenses?: typeof bankExpenses;
         snapshotBankBalancePaise?: number;
@@ -156,6 +165,8 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
       }>(`/billing/reconciliation/queue?${params.toString()}`),
       apiRequest<{ imports: BankImportBatch[] }>("/billing/reconciliation/imports"),
     ]);
+    // Ignore stale responses if user switched page/filter while in flight
+    if (seq !== loadSeqRef.current) return;
     // Sort unmatched and suggested first when viewing all
     const statusOrder: Record<string, number> = { unmatched: 0, suggested: 1, matched: 2, ignored: 3 };
     const sortedTxns = [...qRes.transactions].sort(
@@ -170,6 +181,14 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
     } else {
       setPagination(null);
     }
+    if (qRes.debitPagination) {
+      setDebitPagination({
+        ...qRes.debitPagination,
+        hasMore: qRes.debitPagination.page < qRes.debitPagination.totalPages,
+      });
+    } else {
+      setDebitPagination(null);
+    }
     setDebitTxns(qRes.debitTransactions ?? []);
     setBankExpenses(qRes.bankExpenses ?? []);
     setSnapshotBankBalancePaise(qRes.snapshotBankBalancePaise ?? 0);
@@ -179,8 +198,8 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
   }
 
   useEffect(() => {
-    loadQueue(page, statusFilter).catch((err) => toast.error(err.message));
-  }, [page, statusFilter]);
+    loadQueue(page, statusFilter, debitPage).catch((err) => toast.error(err.message));
+  }, [page, statusFilter, debitPage]);
 
   async function handleFileSelect(file: File | undefined) {
     if (!file) return;
@@ -362,6 +381,23 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
     }
   }
 
+  async function handleUnmatchDebit(txnId: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await apiRequest(`/billing/reconciliation/transactions/${txnId}/unmatch-debit`, {
+        method: "POST",
+      });
+      toast.success("Debit transaction unmatched");
+      await loadQueue();
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to unmatch debit");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleUnignore(txnId: string) {
     if (busy) return;
     setBusy(true);
@@ -439,6 +475,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
   const unmatched = txns.filter(
     (t) => t.matchStatus === "unmatched" && !t.candidateFlatsJson,
   );
+  const matchedTxns = txns.filter((t) => t.matchStatus === "matched");
   const ignoredTxns = txns.filter((t) => t.matchStatus === "ignored");
   const readyTotalPaise = readyToApprove.reduce((s, t) => s + t.amountPaise, 0);
 
@@ -585,6 +622,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
             onClick={() => {
               setStatusFilter(st);
               setPage(1);
+              setDebitPage(1);
             }}
             className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
               statusFilter === st
@@ -675,41 +713,35 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
             })}
           </div>
         )}
-        <Pagination pagination={pagination} onPageChange={(next) => setPage(next)} />
       </section>
 
-      {/* Ignored Credits with Unignore */}
-      {ignoredTxns.length > 0 && (
+      {/* Matched Credits */}
+      {matchedTxns.length > 0 && (statusFilter === "matched" || statusFilter === "all") && (
         <section className="space-y-3 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-            {t("recon.ignoredCredits")} ({ignoredTxns.length})
+            {t("recon.matchedCredits")} ({matchedTxns.length})
           </h3>
           <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
-            {ignoredTxns.map((it) => (
-              <div key={it.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-900 dark:text-white">
-                      {formatCurrency(it.amountPaise, lang)}
-                    </span>
-                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                      {it.ignoreReason || "ignored"}
-                    </span>
-                    <span className="text-slate-400">{it.txnDate}</span>
+            {matchedTxns.map((mt) => {
+              const flat = mt.matchedFlatId ? flatById.get(mt.matchedFlatId) : null;
+              return (
+                <div key={mt.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                        {formatCurrency(mt.amountPaise, lang)}
+                      </span>
+                      <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                        {flat ? `Flat ${flat.flatNo}` : t("recon.statusMatched")}
+                      </span>
+                      <span className="text-slate-400">{mt.txnDate}</span>
+                      {mt.utr && <code className="break-all text-[11px] text-slate-500">UTR: {mt.utr}</code>}
+                    </div>
+                    <p className="truncate text-slate-500 dark:text-slate-400">{mt.narration}</p>
                   </div>
-                  <p className="truncate text-slate-500 dark:text-slate-400">{it.narration}</p>
                 </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleUnignore(it.id)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-500/15 dark:text-indigo-300"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  {t("recon.unignore")}
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
@@ -933,6 +965,47 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
               ))}
           </div>
         </section>
+      )}
+
+      {debitTxns.filter((d) => d.matchStatus === "matched").length > 0 && (
+        <section className="space-y-3 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            {t("recon.matchedDebits")} ({debitTxns.filter((d) => d.matchStatus === "matched").length})
+          </h3>
+          <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
+            {debitTxns
+              .filter((d) => d.matchStatus === "matched")
+              .map((d) => (
+                <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-rose-600 dark:text-rose-400">
+                        -{formatCurrency(d.amountPaise, lang)}
+                      </span>
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        {d.ignoreReason || "matched"}
+                      </span>
+                      <span className="text-slate-400">{d.txnDate}</span>
+                    </div>
+                    <p className="truncate text-slate-500 dark:text-slate-400">{d.narration}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleUnmatchDebit(d.id)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {t("recon.unmatchDebit")}
+                  </button>
+                </div>
+              ))}
+          </div>
+        </section>
+      )}
+
+      {debitPagination && debitPagination.totalPages > 1 && (
+        <Pagination pagination={debitPagination} onPageChange={(next) => setDebitPage(next)} />
       )}
 
       {/* 3. Submitted UTRs Not Seen in Bank */}

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { apiRequest } from "../api/client";
+import { downloadCsv } from "../lib/csvExport";
 import ConfirmModal from "../components/ConfirmModal";
 import ImageUploadField from "../components/ImageUploadField";
 import Modal from "../components/Modal";
@@ -194,20 +195,21 @@ export default function ExpensesPage() {
   }
 
   function exportExpensesCsv() {
-    const header = "Date,Title,Category,Vendor,Amount (INR),Status,Proposed By,Approved By\n";
-    const rows = expenses
-      .map(
-        (e) =>
-          `"${e.expenseDate}","${e.title}","${e.category}","${e.vendorName || ""}","${(e.amountPaise / 100).toFixed(2)}","${e.status}","${e.proposedByName}","${e.approvedByName || ""}"`,
-      )
-      .join("\n");
-    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `expenses-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const total = expenses.reduce((s, e) => s + e.amountPaise, 0);
+    downloadCsv(`expenses-${new Date().toISOString().slice(0, 10)}.csv`, [
+      ["Date", "Title", "Category", "Vendor", "Amount (INR)", "Status", "Proposed By", "Approved By"],
+      ...expenses.map((e) => [
+        e.expenseDate,
+        e.title,
+        e.category,
+        e.vendorName || "",
+        (e.amountPaise / 100).toFixed(2),
+        e.status,
+        e.proposedByName,
+        e.approvedByName || "",
+      ]),
+      ["TOTAL", "", "", "", (total / 100).toFixed(2), "", "", ""],
+    ]);
     toast.success("Exported accountant expenses CSV");
   }
 

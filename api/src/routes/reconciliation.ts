@@ -305,6 +305,11 @@ async function approveSingleTransaction(
     flatId,
     amountPaise: submittedPayment ? submittedPayment.amountPaise : txn.amountPaise,
     verifiedBy: actorUserId,
+    paymentMeta: {
+      method: submittedPayment ? submittedPayment.method : inferMethodFromNarration(txn.narration),
+      utr: cleanUtr ?? submittedPayment?.utr ?? null,
+      bankTxnDate: txn.txnDate,
+    },
     skipPaymentClaim: !submittedPayment,
     onContentionCheck: async () => {
       const [tCheck] = await db
@@ -494,11 +499,17 @@ reconciliationRoutes.put("/mapping", async (c) => {
   return c.json({ ok: true, mapping: body.mapping });
 });
 
-/** Privacy-safe preview: strictly accepts { hashes: string[] } ONLY (never full statement rows). */
+/** Privacy-safe preview: strictly accepts { hashes: string[] } ONLY (rejects rows or mixed payloads). */
 reconciliationRoutes.post("/preview", async (c) => {
   const auth = c.get("auth");
-  const body = await c.req.json<{ hashes?: string[] }>();
+  const body = await c.req.json<{ hashes?: string[]; rows?: unknown }>();
 
+  if (body.rows !== undefined) {
+    return c.json(
+      { error: "BAD_REQUEST", message: "Full statement rows are not accepted by preview; send hashes only." },
+      400,
+    );
+  }
   if (!Array.isArray(body.hashes) || body.hashes.length === 0) {
     return c.json({ error: "BAD_REQUEST", message: "hashes array required (full rows not accepted)" }, 400);
   }
@@ -960,23 +971,33 @@ reconciliationRoutes.get("/queue", async (c) => {
   const importId = c.req.query("importId")?.trim();
   const statusFilter = c.req.query("status")?.trim();
   const page = Math.max(1, Number.parseInt(c.req.query("page") || "1", 10) || 1);
+  const debitPage = Math.max(1, Number.parseInt(c.req.query("debitPage") || "1", 10) || 1);
   const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") || "100", 10) || 100));
   const offset = (page - 1) * limit;
+  const debitOffset = (debitPage - 1) * limit;
 
   const db = drizzle(c.env.DB);
   const conds = [
     eq(bankTransactions.societyId, auth.societyId),
     eq(bankTransactions.direction, "credit"),
   ];
-  if (importId) conds.push(eq(bankTransactions.importId, importId));
+  const debitConds = [
+    eq(bankTransactions.societyId, auth.societyId),
+    eq(bankTransactions.direction, "debit"),
+  ];
+  if (importId) {
+    conds.push(eq(bankTransactions.importId, importId));
+    debitConds.push(eq(bankTransactions.importId, importId));
+  }
   if (statusFilter && ["unmatched", "suggested", "matched", "ignored"].includes(statusFilter)) {
     conds.push(eq(bankTransactions.matchStatus, statusFilter));
+    debitConds.push(eq(bankTransactions.matchStatus, statusFilter));
   }
 
-  const [{ total }] = await db
-    .select({ total: count() })
-    .from(bankTransactions)
-    .where(and(...conds));
+  const [[{ total }], [{ debitTotal }]] = await Promise.all([
+    db.select({ total: count() }).from(bankTransactions).where(and(...conds)),
+    db.select({ debitTotal: count() }).from(bankTransactions).where(and(...debitConds)),
+  ]);
 
   const txns = await db
     .select({
@@ -1058,18 +1079,14 @@ reconciliationRoutes.get("/queue", async (c) => {
           direction: bankTransactions.direction,
           narration: bankTransactions.narration,
           matchStatus: bankTransactions.matchStatus,
+          matchedExpenseId: bankTransactions.matchedExpenseId,
           ignoreReason: bankTransactions.ignoreReason,
         })
         .from(bankTransactions)
-        .where(
-          and(
-            eq(bankTransactions.societyId, auth.societyId),
-            eq(bankTransactions.direction, "debit"),
-            ...(importId ? [eq(bankTransactions.importId, importId)] : []),
-          ),
-        )
+        .where(and(...debitConds))
         .orderBy(desc(bankTransactions.txnDate), desc(bankTransactions.createdAt))
-        .limit(100),
+        .limit(limit)
+        .offset(debitOffset),
       db
         .select({
           id: expenses.id,
@@ -1085,6 +1102,12 @@ reconciliationRoutes.get("/queue", async (c) => {
             eq(expenses.societyId, auth.societyId),
             eq(expenses.paymentMode, "bank"),
             inArray(expenses.status, ["approved", "paid"]),
+            sql`NOT EXISTS (
+              SELECT 1 FROM bank_transactions bt
+              WHERE bt.society_id = ${auth.societyId}
+                AND bt.matched_expense_id = ${expenses.id}
+                AND bt.match_status = 'matched'
+            )`,
           ),
         )
         .orderBy(desc(expenses.expenseDate))
@@ -1135,6 +1158,12 @@ reconciliationRoutes.get("/queue", async (c) => {
     bankExpenses,
     snapshotBankBalancePaise,
     pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    debitPagination: {
+      page: debitPage,
+      limit,
+      total: debitTotal,
+      totalPages: Math.max(1, Math.ceil(debitTotal / limit)),
+    },
     submittedNotInBank,
     flats: societyFlats.map((f) => ({
       ...f,
@@ -1179,11 +1208,13 @@ reconciliationRoutes.post("/transactions/:id/approve", async (c) => {
     });
     return c.json({ ok: true, ...res });
   } catch (err) {
-    const status = (err as { status?: number }).status || 400;
+    const msg = (err as Error).message || "";
+    const isUnique = msg.includes("UNIQUE constraint failed");
+    const status = isUnique ? 409 : (err as { status?: number }).status || 400;
     return c.json(
       {
         error: status === 403 ? "FORBIDDEN" : status === 409 ? "CONFLICT" : "BAD_REQUEST",
-        message: (err as Error).message,
+        message: isUnique ? "Duplicate UTR conflict: this UTR is already matched or active." : msg,
       },
       status as 400 | 403 | 404 | 409,
     );
@@ -1303,8 +1334,8 @@ reconciliationRoutes.post("/transactions/:id/unignore", async (c) => {
   if (!txn) {
     return c.json({ error: "NOT_FOUND", message: "Transaction not found" }, 404);
   }
-  if (txn.direction !== "credit") {
-    return c.json({ error: "BAD_REQUEST", message: "Debit transactions cannot be unignored" }, 400);
+  if (txn.direction === "debit" && txn.ignoreReason !== "other" && txn.ignoreReason !== "debit_txn") {
+    return c.json({ error: "BAD_REQUEST", message: "Only 'other' ignored debit transactions can be restored here" }, 400);
   }
 
   const [restored] = await db
@@ -1417,11 +1448,30 @@ reconciliationRoutes.post("/transactions/:id/match-debit", async (c) => {
       );
     }
 
+    const [alreadyMatched] = await db
+      .select({ id: bankTransactions.id })
+      .from(bankTransactions)
+      .where(
+        and(
+          eq(bankTransactions.societyId, auth.societyId),
+          eq(bankTransactions.matchedExpenseId, exp.id),
+          eq(bankTransactions.matchStatus, "matched"),
+        ),
+      )
+      .limit(1);
+    if (alreadyMatched) {
+      return c.json(
+        { error: "CONFLICT", message: "This expense is already matched to another bank debit." },
+        409,
+      );
+    }
+
     const batchOps: BatchItem<"sqlite">[] = [
       db
         .update(bankTransactions)
         .set({
           matchStatus: "matched",
+          matchedExpenseId: exp.id,
           ignoreReason: `expense:${exp.id}`,
           matchedBy: auth.sub,
           matchedAt: now,
@@ -1458,7 +1508,7 @@ reconciliationRoutes.post("/transactions/:id/match-debit", async (c) => {
       batchOps.push(
         db
           .update(expenses)
-          .set({ status: "paid" })
+          .set({ status: "paid", paidAt: `${txn.txnDate}T00:00:00.000Z` })
           .where(and(eq(expenses.id, exp.id), eq(expenses.status, "approved"))),
       );
     }
@@ -1466,8 +1516,9 @@ reconciliationRoutes.post("/transactions/:id/match-debit", async (c) => {
     try {
       await db.batch(batchOps as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
     } catch (err) {
-      if ((err as Error).message.includes("malformed JSON")) {
-        return c.json({ error: "CONFLICT", message: "Debit transaction already processed" }, 409);
+      const msg = (err as Error).message || "";
+      if (msg.includes("malformed JSON") || msg.includes("UNIQUE constraint failed")) {
+        return c.json({ error: "CONFLICT", message: "Debit transaction or expense is already matched." }, 409);
       }
       throw err;
     }
@@ -1514,6 +1565,7 @@ reconciliationRoutes.post("/transactions/:id/match-debit", async (c) => {
         proposedBy: txnRow.uploadedBy,
         approvedBy: auth.sub,
         approvedAt: now,
+        paidAt: `${txn.txnDate}T00:00:00.000Z`,
         createdAt: now,
       }),
       db
@@ -1546,6 +1598,95 @@ reconciliationRoutes.post("/transactions/:id/match-debit", async (c) => {
   }
 
   return c.json({ ok: true, category: cat });
+});
+
+reconciliationRoutes.post("/transactions/:id/unmatch-debit", async (c) => {
+  const auth = c.get("auth");
+  const txnId = c.req.param("id");
+  const db = drizzle(c.env.DB);
+
+  const [txn] = await db
+    .select()
+    .from(bankTransactions)
+    .where(and(eq(bankTransactions.societyId, auth.societyId), eq(bankTransactions.id, txnId)))
+    .limit(1);
+
+  if (!txn) {
+    return c.json({ error: "NOT_FOUND", message: "Transaction not found" }, 404);
+  }
+  if (txn.direction !== "debit" || txn.matchStatus !== "matched") {
+    return c.json({ error: "CONFLICT", message: "Only matched debit transactions can be unmatched" }, 409);
+  }
+
+  const txnPeriod = txn.txnDate.slice(0, 7);
+  if (/^\d{4}-\d{2}$/.test(txnPeriod) && (await isPeriodClosed(db, auth.societyId, txnPeriod))) {
+    return c.json(
+      { error: "MONTH_CLOSED", message: `Month ${txnPeriod} is closed and locked.` },
+      409,
+    );
+  }
+
+  const otherApproverExists = await hasOtherReconApprover(db, auth.societyId, auth.sub);
+  if (otherApproverExists && txn.matchedBy === auth.sub) {
+    return c.json(
+      { error: "FORBIDDEN", message: "Maker-checker rule: another office bearer must unmatch this debit." },
+      403,
+    );
+  }
+
+  const now = nowIso();
+  const guard = db
+    .select({ ok: sql<number>`CASE WHEN changes() = 0 THEN json(char(33)) ELSE 1 END` })
+    .from(societies)
+    .where(eq(societies.id, auth.societyId)) as unknown as BatchItem<"sqlite">;
+
+  try {
+    await db.batch([
+      db
+        .update(bankTransactions)
+        .set({
+          matchStatus: "unmatched",
+          matchedExpenseId: null,
+          ignoreReason: null,
+          matchedBy: null,
+          matchedAt: null,
+        })
+        .where(
+          and(
+            eq(bankTransactions.societyId, auth.societyId),
+            eq(bankTransactions.id, txn.id),
+            eq(bankTransactions.matchStatus, "matched"),
+          ),
+        ),
+      guard,
+      db
+        .update(bankImports)
+        .set({ rowsMatched: sql`max(0, ${bankImports.rowsMatched} - 1)` })
+        .where(and(eq(bankImports.societyId, auth.societyId), eq(bankImports.id, txn.importId))),
+      db.insert(auditLog).values({
+        id: newId(),
+        societyId: auth.societyId,
+        userId: auth.sub,
+        action: "reconciliation.debit_unmatch",
+        entity: "bank_transaction",
+        entityId: txn.id,
+        diffJson: JSON.stringify({
+          prevExpenseId: txn.matchedExpenseId,
+          prevReason: txn.ignoreReason,
+          amountPaise: txn.amountPaise,
+          txnDate: txn.txnDate,
+        }),
+        createdAt: now,
+      }),
+    ]);
+  } catch (err) {
+    if ((err as Error).message.includes("malformed JSON")) {
+      return c.json({ error: "CONFLICT", message: "Debit transaction already unmatched" }, 409);
+    }
+    throw err;
+  }
+
+  return c.json({ ok: true });
 });
 
 reconciliationRoutes.post("/imports/:id/rollback", async (c) => {
