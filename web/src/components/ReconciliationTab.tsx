@@ -15,7 +15,9 @@ import {
   type CsvColumnMapping,
   type ParsedBankRow,
 } from "../lib/csvBankParser";
+import { formatCurrency } from "../lib/format";
 import { useAuthStore } from "../store/authStore";
+import { useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 import ConfirmModal from "./ConfirmModal";
 import { EmptyState, inputCls, labelCls, StatusBadge } from "./ui";
@@ -69,6 +71,8 @@ interface BankImportBatch {
 
 export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void }) {
   const society = useAuthStore((s) => s.society);
+  const lang = useLangStore((s) => s.lang);
+  const t = useT();
 
   const [txns, setTxns] = useState<BankTxn[]>([]);
   const [flats, setFlats] = useState<FlatSummary[]>([]);
@@ -209,7 +213,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
         method: "POST",
         body: JSON.stringify({ fileName, rows: parsedRows }),
       });
-      toast.success(`Imported ${res.import.rowsNew} new transactions`);
+      toast.success(t("recon.toastImported", { count: res.import.rowsNew }));
       setHeaders([]);
       setRawRows([]);
       setParsedRows(null);
@@ -237,7 +241,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
           body: JSON.stringify({ flatId }),
         },
       );
-      toast.success(`Approved & issued ${res.receiptNo}`);
+      toast.success(t("recon.toastApproved"));
       await loadQueue();
       onUpdated();
       onUpdated();
@@ -252,7 +256,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
         method: "POST",
         body: JSON.stringify({ reason }),
       });
-      toast.success("Transaction marked ignored");
+      toast.success(t("recon.toastIgnored"));
       await loadQueue();
       onUpdated();
     } catch (err) {
@@ -271,10 +275,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
         },
       );
       setBulkConfirmOpen(false);
-      toast.success(
-        `Bulk approved ${res.approvedCount} match(es)` +
-          (res.skipped.length ? ` (${res.skipped.length} skipped)` : ""),
-      );
+      toast.success(t("recon.toastApproved"));
       await loadQueue();
       onUpdated();
       onUpdated();
@@ -289,7 +290,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
       await apiRequest(`/billing/reconciliation/imports/${rollbackTarget.id}/rollback`, {
         method: "POST",
       });
-      toast.success("Import batch rolled back");
+      toast.success(t("recon.toastRolledBack"));
       setRollbackTarget(null);
       await loadQueue();
       onUpdated();
@@ -321,16 +322,15 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Upload Bank Statement (CSV)
+              {t("recon.uploadCsv")}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Parsed in your browser — raw files are never uploaded. Overlapping dates are skipped
-              automatically.
+              {t("recon.subtitle")}
             </p>
           </div>
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700">
             <Upload className="h-4 w-4" />
-            Choose CSV File
+            {t("recon.uploadCsv")}
             <input
               type="file"
               accept=".csv,text/csv"
@@ -425,7 +425,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                 {previewStats.skippedInvalid > 0
                   ? ` · Invalid skipped: ${previewStats.skippedInvalid}`
                   : ""}{" "}
-                · New Credits: ₹{(previewStats.totalCreditPaise / 100).toLocaleString("en-IN")}
+                · {formatCurrency(previewStats.totalCreditPaise, lang)}
               </p>
             </div>
             <button
@@ -434,7 +434,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
               onClick={handleApplyImport}
               className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
             >
-              Apply & Match ({previewStats.rowsNew})
+              {t("recon.importBtn")} ({previewStats.rowsNew})
             </button>
           </div>
         )}
@@ -452,7 +452,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
-              Bulk Approve ({readyToApprove.length})
+              {t("recon.approveSelected", { count: readyToApprove.length })}
             </button>
           )}
         </div>
@@ -462,39 +462,39 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
           </p>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {readyToApprove.map((t) => {
-              const flat = t.suggestedFlatId ? flatById.get(t.suggestedFlatId) : null;
+            {readyToApprove.map((txn) => {
+              const flat = txn.suggestedFlatId ? flatById.get(txn.suggestedFlatId) : null;
               return (
                 <div
-                  key={t.id}
+                  key={txn.id}
                   className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs"
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-slate-900 dark:text-white">
-                        ₹{(t.amountPaise / 100).toLocaleString("en-IN")}
+                        {formatCurrency(txn.amountPaise, lang)}
                       </span>
                       <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                        {t.matchConfidence.toUpperCase()} → Flat {flat?.flatNo || "?"}
+                        {txn.matchConfidence.toUpperCase()} → {flat?.flatNo || "?"}
                       </span>
-                      <span className="text-slate-400">{t.txnDate}</span>
-                      {t.utr && <code className="text-[11px] text-slate-500">UTR: {t.utr}</code>}
+                      <span className="text-slate-400">{txn.txnDate}</span>
+                      {txn.utr && <code className="text-[11px] text-slate-500">UTR: {txn.utr}</code>}
                     </div>
-                    <p className="truncate text-slate-500 dark:text-slate-400">{t.narration}</p>
+                    <p className="truncate text-slate-500 dark:text-slate-400">{txn.narration}</p>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={() => handleApprove(t)}
+                      onClick={() => handleApprove(txn)}
                       className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700"
                     >
-                      Approve
+                      {t("recon.approveRow")}
                     </button>
                     <button
-                      onClick={() => handleIgnore(t, "other_income")}
+                      onClick={() => handleIgnore(txn, "other_income")}
                       className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 font-semibold text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
                     >
                       <XCircle className="h-3.5 w-3.5" />
-                      Ignore
+                      {t("recon.ignoreRow")}
                     </button>
                   </div>
                 </div>
@@ -527,7 +527,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-slate-900 dark:text-white">
-                        ₹{(t.amountPaise / 100).toLocaleString("en-IN")}
+                        {formatCurrency(t.amountPaise, lang)}
                       </span>
                       <StatusBadge status={t.matchConfidence === "medium" ? "part_paid" : "issued"} />
                       <span className="text-slate-400">{t.txnDate}</span>
@@ -603,7 +603,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
       {/* 4. Import Batches */}
       {imports.length > 0 && (
         <section className="space-y-3 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white">Import History</h3>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">{t("recon.importHistory")}</h3>
           <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
             {imports.map((imp) => (
               <div key={imp.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
@@ -638,7 +638,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                       className="inline-flex items-center gap-1 rounded-lg bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300"
                     >
                       <RotateCcw className="h-3 w-3" />
-                      Rollback
+                      {t("recon.rollbackImport")}
                     </button>
                   )}
                 </div>

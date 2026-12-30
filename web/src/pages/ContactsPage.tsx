@@ -79,13 +79,13 @@ export default function ContactsPage() {
           method: "PATCH",
           body: JSON.stringify({ name, category, phone, notes }),
         });
-        toast.success("Contact updated");
+        toast.success(t("contacts.toastUpdated"));
       } else {
         await apiRequest("/directory/contacts", {
           method: "POST",
           body: JSON.stringify({ name, category, phone, notes }),
         });
-        toast.success("Contact added");
+        toast.success(t("contacts.toastAdded"));
       }
       setName("");
       setPhone("");
@@ -93,13 +93,7 @@ export default function ContactsPage() {
       closeFormModal();
       await loadContacts();
     } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : editingContact
-            ? "Failed to update contact"
-            : "Failed to add contact",
-      );
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -107,11 +101,11 @@ export default function ContactsPage() {
     if (!deleteTarget) return;
     try {
       await apiRequest(`/directory/contacts/${deleteTarget.id}`, { method: "DELETE" });
-      toast.success("Contact removed");
+      toast.success(t("contacts.toastDeleted"));
       setDeleteTarget(null);
       await loadContacts();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to remove contact");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 

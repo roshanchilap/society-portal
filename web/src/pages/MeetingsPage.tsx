@@ -120,18 +120,18 @@ export default function MeetingsPage() {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
-        toast.success("Meeting updated");
+        toast.success(t("meetings.toastCreated"));
       } else {
         await apiRequest("/meetings", {
           method: "POST",
           body: JSON.stringify(payload),
         });
-        toast.success("Meeting saved");
+        toast.success(t("meetings.toastCreated"));
       }
       setShowModal(false);
       await loadMeetings();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save meeting");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -139,11 +139,11 @@ export default function MeetingsPage() {
     if (!deleteTarget) return;
     try {
       await apiRequest(`/meetings/${deleteTarget.id}`, { method: "DELETE" });
-      toast.success("Meeting deleted");
+      toast.success(t("meetings.toastDeleted"));
       setDeleteTarget(null);
       await loadMeetings();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete meeting");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 

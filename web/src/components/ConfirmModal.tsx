@@ -1,11 +1,12 @@
 import { AlertTriangle, X } from "lucide-react";
 import { useScrollLock } from "../lib/useScrollLock";
+import { useT } from "../store/langStore";
 
 export default function ConfirmModal({
   open,
   title,
   description,
-  confirmLabel = "Delete",
+  confirmLabel,
   onConfirm,
   onCancel,
 }: {
@@ -16,6 +17,7 @@ export default function ConfirmModal({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const t = useT();
   useScrollLock(open);
 
   if (!open) return null;
@@ -30,7 +32,7 @@ export default function ConfirmModal({
           <button
             onClick={onCancel}
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-            aria-label="Close"
+            aria-label={t("common.close")}
           >
             <X className="h-4 w-4" />
           </button>
@@ -45,14 +47,14 @@ export default function ConfirmModal({
             onClick={onCancel}
             className="min-h-[44px] rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
-            Cancel
+            {t("common.cancel")}
           </button>
           <button
             type="button"
             onClick={onConfirm}
             className="min-h-[44px] rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700"
           >
-            {confirmLabel}
+            {confirmLabel || t("common.delete")}
           </button>
         </div>
       </div>

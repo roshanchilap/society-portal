@@ -2,10 +2,11 @@ import { ImagePlus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { uploadCompressedImage } from "../lib/compressImage";
 import { useScrollLock } from "../lib/useScrollLock";
+import { useT } from "../store/langStore";
 
 export default function ImageUploadField({
   folder,
-  label = "Attach Photo (Auto-compressed)",
+  label,
   value,
   onChange,
 }: {
@@ -14,6 +15,8 @@ export default function ImageUploadField({
   value: string | null;
   onChange: (key: string | null) => void;
 }) {
+  const t = useT();
+  const resolvedLabel = label || t("common.uploadPhoto");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [uploading, setUploading] = useState(false);

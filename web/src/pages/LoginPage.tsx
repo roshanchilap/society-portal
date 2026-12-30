@@ -13,11 +13,14 @@ import { useState, type FormEvent } from "react";
 import { Navigate } from "react-router-dom";
 import { apiRequest } from "../api/client";
 import Modal from "../components/Modal";
-import { digitsOnly10, INVALID_MOBILE_MSG, normalizeIndianMobile } from "../lib/phone";
+import { digitsOnly10, normalizeIndianMobile } from "../lib/phone";
 import { useAuthStore } from "../store/authStore";
+import { useLangStore, useT } from "../store/langStore";
 
 export default function LoginPage() {
   const { token, role, login, acceptInvite } = useAuthStore();
+  const { lang, toggleLang } = useLangStore();
+  const t = useT();
   const [mode, setMode] = useState<"login" | "invite">("login");
   const [societySlug, setSocietySlug] = useState("");
   const [mobile, setMobile] = useState("");
@@ -40,7 +43,7 @@ export default function LoginPage() {
     setError("");
     const normalizedMobile = normalizeIndianMobile(mobile);
     if (!normalizedMobile) {
-      setError(INVALID_MOBILE_MSG);
+      setError(t("login.invalidMobile"));
       return;
     }
     setSubmitting(true);
@@ -51,8 +54,12 @@ export default function LoginPage() {
         await acceptInvite({ societySlug, code, mobile: normalizedMobile, name, password });
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Authentication failed";
-      if (msg.includes("authenticator code") || msg.includes("2FA code")) {
+      const msg = err instanceof Error ? err.message : t("error.API_ERROR");
+      if (
+        msg.toLowerCase().includes("authenticator code") ||
+        msg.toLowerCase().includes("2fa") ||
+        msg.includes("ऑथेंटिकेटर")
+      ) {
         setTotpRequired(true);
       }
       setError(msg);
@@ -73,26 +80,21 @@ export default function LoginPage() {
             <ShieldCheck className="h-6 w-6 text-white" />
           </div>
           <div>
-            <span className="text-lg font-bold tracking-tight">Society Portal</span>
-            <p className="text-xs text-slate-400">Co-operative Housing Management</p>
+            <span className="text-lg font-bold tracking-tight">{t("nav.societyPortal")}</span>
+            <p className="text-xs text-slate-400">{t("login.heroSubtitle")}</p>
           </div>
         </div>
 
         <div className="relative space-y-6">
           <h2 className="text-3xl font-bold leading-tight tracking-tight text-white">
-            Everything your housing society needs, in one calm place.
+            {t("login.heroTitle")}
           </h2>
           <p className="text-sm leading-relaxed text-slate-300">
-            Transparent maintenance billing, instant UPI receipt verification, notices with read
-            tracking, and resident helpdesk.
+            {t("login.heroDesc")}
           </p>
 
           <ul className="space-y-3 pt-2 text-sm text-slate-200">
-            {[
-              "Automated monthly bills, arrears & printable receipts",
-              "Verified UPI payments & committee defaulter reports",
-              "Photo complaints, circulars & emergency contacts",
-            ].map((item) => (
+            {[t("login.feature1"), t("login.feature2"), t("login.feature3")].map((item) => (
               <li key={item} className="flex items-center gap-2.5">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                 <span>{item}</span>
@@ -101,33 +103,46 @@ export default function LoginPage() {
           </ul>
         </div>
 
-        <p className="relative text-xs text-slate-500">
-          Built for Indian housing societies · Mobile-ready PWA
-        </p>
+        <p className="relative text-xs text-slate-500">{t("login.heroFooter")}</p>
       </div>
 
       {/* Right Auth Form */}
-      <div className="flex min-h-screen flex-col items-center justify-center px-4 py-10 sm:px-8 lg:col-span-7">
+      <div className="relative flex min-h-screen flex-col items-center justify-center px-4 py-10 sm:px-8 lg:col-span-7">
+        {/* Language Toggle before login */}
+        <div className="absolute right-4 top-4 sm:right-8 sm:top-6">
+          <button
+            type="button"
+            onClick={toggleLang}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-bold text-slate-700 shadow-2xs transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            aria-label={t("nav.switchLang")}
+            title={lang === "en" ? "मराठी मध्ये पहा" : "Switch to English"}
+          >
+            {lang === "en" ? "मराठी" : "EN"}
+          </button>
+        </div>
+
         {/* Mobile Brand Header */}
         <div className="mb-6 flex items-center gap-3 lg:hidden">
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-sm">
             <ShieldCheck className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-lg font-bold text-slate-900 dark:text-white">Society Portal</h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Housing Society Management</p>
+            <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+              {t("nav.societyPortal")}
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t("login.heroSubtitle")}
+            </p>
           </div>
         </div>
 
         <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl shadow-slate-200/50 ring-1 ring-slate-200/80 dark:bg-slate-900 dark:shadow-none dark:ring-slate-800 sm:p-8">
           <div>
             <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-              {mode === "login" ? "Welcome back" : "Join your society"}
+              {mode === "login" ? t("login.welcomeBack") : t("login.joinSociety")}
             </h2>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              {mode === "login"
-                ? "Sign in with your society slug and mobile number"
-                : "Enter the invite code from your committee"}
+              {mode === "login" ? t("login.signInSub") : t("login.inviteSub")}
             </p>
           </div>
 
@@ -144,7 +159,7 @@ export default function LoginPage() {
                   : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
               }`}
             >
-              Sign In
+              {t("login.tabSignIn")}
             </button>
             <button
               type="button"
@@ -158,7 +173,7 @@ export default function LoginPage() {
                   : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
               }`}
             >
-              Use Invite Code
+              {t("login.tabInvite")}
             </button>
           </div>
 
@@ -171,7 +186,7 @@ export default function LoginPage() {
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Society Slug
+                {t("login.societySlug")}
               </label>
               <div className="relative mt-1.5">
                 <Building2 className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
@@ -179,7 +194,7 @@ export default function LoginPage() {
                   required
                   value={societySlug}
                   onChange={(e) => setSocietySlug(e.target.value)}
-                  placeholder="e.g. saipoojachs"
+                  placeholder={t("login.slugPlaceholder")}
                   className="w-full rounded-xl border border-slate-300 bg-slate-50/50 py-2.5 pl-10 pr-3.5 text-sm transition focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-indigo-500/15 dark:border-slate-700 dark:bg-slate-800/50 dark:text-white dark:focus:bg-slate-900"
                 />
               </div>
@@ -189,7 +204,7 @@ export default function LoginPage() {
               <>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Invite Code
+                    {t("login.inviteCode")}
                   </label>
                   <div className="relative mt-1.5">
                     <KeyRound className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
@@ -197,14 +212,14 @@ export default function LoginPage() {
                       required
                       value={code}
                       onChange={(e) => setCode(e.target.value.toUpperCase())}
-                      placeholder="Enter invite code"
+                      placeholder={t("login.invitePlaceholder")}
                       className="w-full rounded-xl border border-slate-300 bg-slate-50/50 py-2.5 pl-10 pr-3.5 text-sm uppercase tracking-widest transition focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-indigo-500/15 dark:border-slate-700 dark:bg-slate-800/50 dark:text-white"
                     />
                   </div>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Full Name
+                    {t("login.fullName")}
                   </label>
                   <div className="relative mt-1.5">
                     <User className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
@@ -212,7 +227,7 @@ export default function LoginPage() {
                       required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="Your full name"
+                      placeholder={t("login.namePlaceholder")}
                       className="w-full rounded-xl border border-slate-300 bg-slate-50/50 py-2.5 pl-10 pr-3.5 text-sm transition focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-indigo-500/15 dark:border-slate-700 dark:bg-slate-800/50 dark:text-white"
                     />
                   </div>
@@ -222,7 +237,7 @@ export default function LoginPage() {
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Mobile Number
+                {t("login.mobileNumber")}
               </label>
               <div className="relative mt-1.5 flex">
                 <span className="inline-flex items-center gap-1 rounded-l-xl border border-r-0 border-slate-300 bg-slate-100 px-3 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
@@ -234,10 +249,10 @@ export default function LoginPage() {
                   inputMode="numeric"
                   maxLength={10}
                   pattern="[6-9][0-9]{9}"
-                  title={INVALID_MOBILE_MSG}
+                  title={t("login.invalidMobile")}
                   value={mobile}
                   onChange={(e) => setMobile(digitsOnly10(e.target.value))}
-                  placeholder="9876543210"
+                  placeholder={t("login.mobilePlaceholder")}
                   className="w-full rounded-r-xl border border-slate-300 bg-slate-50/50 px-3.5 py-2.5 text-sm transition focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-indigo-500/15 dark:border-slate-700 dark:bg-slate-800/50 dark:text-white dark:focus:bg-slate-900"
                 />
               </div>
@@ -245,7 +260,7 @@ export default function LoginPage() {
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Password
+                {mode === "invite" ? t("login.createPassword") : t("login.password")}
               </label>
               <div className="relative mt-1.5">
                 <Lock className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
@@ -255,14 +270,14 @@ export default function LoginPage() {
                   minLength={6}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
+                  placeholder={t("login.minPasswordPlaceholder")}
                   className="w-full rounded-xl border border-slate-300 bg-slate-50/50 py-2.5 pl-10 pr-10 text-sm transition focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-indigo-500/15 dark:border-slate-700 dark:bg-slate-800/50 dark:text-white dark:focus:bg-slate-900"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
                   className="absolute right-3 top-2.5 rounded-md p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-label={t("login.password")}
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
@@ -272,15 +287,18 @@ export default function LoginPage() {
             {mode === "login" && totpRequired && (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Authenticator 2FA Code
+                  {t("login.totpTitle")}
                 </label>
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  {t("login.totpPrompt")}
+                </p>
                 <input
                   required
                   inputMode="numeric"
                   maxLength={6}
                   value={totpCode}
                   onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                  placeholder="6-digit TOTP code"
+                  placeholder={t("login.totpPlaceholder")}
                   className="mt-1.5 w-full rounded-xl border border-indigo-300 bg-indigo-50/40 px-3.5 py-2.5 text-center font-mono text-base font-bold tracking-widest focus:border-indigo-500 focus:outline-none dark:border-indigo-500/40 dark:bg-indigo-500/10 dark:text-white"
                 />
               </div>
@@ -292,10 +310,12 @@ export default function LoginPage() {
               className="w-full rounded-xl bg-indigo-600 py-3 text-sm font-semibold text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-700 disabled:opacity-50"
             >
               {submitting
-                ? "Signing in..."
+                ? mode === "login"
+                  ? t("login.signingInBtn")
+                  : t("login.joiningBtn")
                 : mode === "login"
-                  ? "Sign In"
-                  : "Create Account & Join"}
+                  ? t("login.signInBtn")
+                  : t("login.joinBtn")}
             </button>
 
             {mode === "login" && (
@@ -308,7 +328,7 @@ export default function LoginPage() {
                   }}
                   className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
                 >
-                  Forgot password?
+                  {t("login.forgotPassword")}
                 </button>
               </div>
             )}
@@ -319,8 +339,8 @@ export default function LoginPage() {
       <Modal
         open={showForgot}
         onClose={() => setShowForgot(false)}
-        title="Forgot Password?"
-        subtitle="Send a password reset request to your Society Chairman / Secretary"
+        title={t("login.forgotTitle")}
+        subtitle={t("login.forgotDesc")}
         maxWidth="max-w-sm"
       >
         <form
@@ -328,18 +348,18 @@ export default function LoginPage() {
             e.preventDefault();
             const normalized = normalizeIndianMobile(mobile);
             if (!societySlug.trim() || !normalized) {
-              setForgotMsg("Enter your society slug and valid 10-digit mobile.");
+              setForgotMsg(t("login.invalidMobile"));
               return;
             }
             setForgotBusy(true);
             try {
-              const res = await apiRequest<{ message: string }>("/auth/forgot-password", {
+              await apiRequest<{ message: string }>("/auth/forgot-password", {
                 method: "POST",
                 body: JSON.stringify({ societySlug: societySlug.trim(), mobile: normalized }),
               });
-              setForgotMsg(res.message);
+              setForgotMsg(t("login.forgotSuccess"));
             } catch (err) {
-              setForgotMsg(err instanceof Error ? err.message : "Failed to send request");
+              setForgotMsg(err instanceof Error ? err.message : t("error.API_ERROR"));
             } finally {
               setForgotBusy(false);
             }
@@ -348,19 +368,19 @@ export default function LoginPage() {
         >
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-              Society Slug
+              {t("login.societySlug")}
             </label>
             <input
               required
               value={societySlug}
               onChange={(e) => setSocietySlug(e.target.value)}
-              placeholder="e.g. saipoojachs"
+              placeholder={t("login.slugPlaceholder")}
               className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-              Registered 10-Digit Mobile
+              {t("login.mobileNumber")}
             </label>
             <input
               required
@@ -368,7 +388,7 @@ export default function LoginPage() {
               maxLength={10}
               value={mobile}
               onChange={(e) => setMobile(digitsOnly10(e.target.value))}
-              placeholder="9876543210"
+              placeholder={t("login.mobilePlaceholder")}
               className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
           </div>
@@ -383,14 +403,14 @@ export default function LoginPage() {
               onClick={() => setShowForgot(false)}
               className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
-              Close
+              {t("common.close")}
             </button>
             <button
               type="submit"
               disabled={forgotBusy}
               className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
-              {forgotBusy ? "Sending..." : "Request Reset"}
+              {forgotBusy ? t("common.sending") : t("login.forgotSubmit")}
             </button>
           </div>
         </form>

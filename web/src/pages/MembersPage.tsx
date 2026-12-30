@@ -8,7 +8,7 @@ import ProtectedImage from "../components/ProtectedImage";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatusBadge } from "../components/ui";
 import { digitsOnly10, INVALID_MOBILE_MSG, normalizeIndianMobile } from "../lib/phone";
 import { COMMITTEE_DIRECTORY_ROLES, COMMITTEE_ROLES, useAuthStore, type Role } from "../store/authStore";
-import { useT } from "../store/langStore";
+import { translateRole, useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 
 interface MemberRow {
@@ -32,6 +32,7 @@ const MANAGE_MEMBER_ROLES: readonly Role[] = ["chairman", "secretary"];
 
 export default function MembersPage() {
   const { user, role } = useAuthStore();
+  const lang = useLangStore((s) => s.lang);
   const t = useT();
   const isCommittee = role ? COMMITTEE_ROLES.includes(role) : false;
   const canManage = role ? MANAGE_MEMBER_ROLES.includes(role) : false;
@@ -99,7 +100,7 @@ export default function MembersPage() {
     e.preventDefault();
     const normalized = normalizeIndianMobile(mMobile);
     if (!normalized) {
-      toast.error(INVALID_MOBILE_MSG);
+      toast.error(t("login.invalidMobile"));
       return;
     }
     try {
@@ -115,8 +116,8 @@ export default function MembersPage() {
       });
       toast.success(
         res.tempPassword
-          ? `Member added — Temp password: ${res.tempPassword}`
-          : "Member saved",
+          ? `${t("members.toastAdded")} (${res.tempPassword})`
+          : t("members.toastAdded"),
       );
       setMName("");
       setMMobile("");
@@ -125,7 +126,7 @@ export default function MembersPage() {
       setShowAdd(false);
       await loadMembers();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to add member");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -133,11 +134,11 @@ export default function MembersPage() {
     if (!deleteTarget) return;
     try {
       await apiRequest(`/directory/members/${deleteTarget.id}`, { method: "DELETE" });
-      toast.success(`Removed ${deleteTarget.name}`);
+      toast.success(t("members.toastDeleted"));
       setDeleteTarget(null);
       await loadMembers();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete member");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -156,7 +157,7 @@ export default function MembersPage() {
     if (!editTarget) return;
     const normalized = editMobile.trim() ? normalizeIndianMobile(editMobile) : null;
     if (editMobile.trim() && !normalized) {
-      toast.error(INVALID_MOBILE_MSG);
+      toast.error(t("login.invalidMobile"));
       return;
     }
     try {
@@ -170,11 +171,11 @@ export default function MembersPage() {
           flatId: editFlatId || null,
         }),
       });
-      toast.success(`Updated ${editName}`);
+      toast.success(t("members.toastUpdated"));
       setEditTarget(null);
       await loadMembers();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update member");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -253,14 +254,14 @@ export default function MembersPage() {
                 onChange={(e) => setMRole(e.target.value as Role)}
                 className={inputCls}
               >
-                <option value="owner">Owner</option>
-                <option value="tenant">Tenant</option>
-                <option value="family">Family</option>
-                <option value="chairman">Chairman</option>
-                <option value="secretary">Secretary</option>
-                <option value="treasurer">Treasurer</option>
-                <option value="committee">Committee</option>
-                <option value="manager">Manager</option>
+                <option value="owner">{translateRole("owner", lang)}</option>
+                <option value="tenant">{translateRole("tenant", lang)}</option>
+                <option value="family">{translateRole("family", lang)}</option>
+                <option value="chairman">{translateRole("chairman", lang)}</option>
+                <option value="secretary">{translateRole("secretary", lang)}</option>
+                <option value="treasurer">{translateRole("treasurer", lang)}</option>
+                <option value="committee">{translateRole("committee", lang)}</option>
+                <option value="manager">{translateRole("manager", lang)}</option>
               </select>
             </div>
             <div>
@@ -349,8 +350,8 @@ export default function MembersPage() {
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={BookUser}
-          title="No members found"
-          description="Try clearing filters or add members above."
+          title={t("members.emptyTitle")}
+          description={t("members.emptyDesc")}
         />
       ) : (
         <>
@@ -385,8 +386,8 @@ export default function MembersPage() {
                       <div className="mt-1 flex items-center gap-2">
                         <StatusBadge status={m.role} />
                         <span className="text-xs text-slate-500 dark:text-slate-400">
-                          {m.flatNo ? `Flat ${m.flatNo}` : "Society Staff/Admin"}
-                          {m.role === "tenant" && m.flatOwnerName ? ` · Owner: ${m.flatOwnerName}` : ""}
+                          {m.flatNo ? `${t("common.flat")} ${m.flatNo}` : translateRole(m.role, lang)}
+                          {m.role === "tenant" && m.flatOwnerName ? ` · ${t("profile.flatOwner")}: ${m.flatOwnerName}` : ""}
                         </span>
                       </div>
                     </div>
@@ -402,7 +403,7 @@ export default function MembersPage() {
                       </a>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-xs text-slate-400">
-                        <Lock className="h-3.5 w-3.5" /> Private
+                        <Lock className="h-3.5 w-3.5" /> {t("members.phonePrivate")}
                       </span>
                     )}
                     {canManage && (
@@ -612,14 +613,14 @@ export default function MembersPage() {
                 onChange={(e) => setEditRole(e.target.value as Role)}
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
               >
-                <option value="owner">Owner</option>
-                <option value="tenant">Tenant</option>
-                <option value="family">Family</option>
-                <option value="chairman">Chairman</option>
-                <option value="secretary">Secretary</option>
-                <option value="treasurer">Treasurer</option>
-                <option value="committee">Committee</option>
-                <option value="manager">Manager</option>
+                <option value="owner">{translateRole("owner", lang)}</option>
+                <option value="tenant">{translateRole("tenant", lang)}</option>
+                <option value="family">{translateRole("family", lang)}</option>
+                <option value="chairman">{translateRole("chairman", lang)}</option>
+                <option value="secretary">{translateRole("secretary", lang)}</option>
+                <option value="treasurer">{translateRole("treasurer", lang)}</option>
+                <option value="committee">{translateRole("committee", lang)}</option>
+                <option value="manager">{translateRole("manager", lang)}</option>
               </select>
             </div>
 

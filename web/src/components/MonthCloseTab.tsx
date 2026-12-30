@@ -5,8 +5,10 @@ import { apiRequest } from "../api/client";
 import Modal from "./Modal";
 import MonthPicker from "./MonthPicker";
 import { inputCls, labelCls, StatusBadge } from "./ui";
+import { formatCurrency, formatDate, formatPeriod } from "../lib/format";
 import { useScrollLock } from "../lib/useScrollLock";
 import { useAuthStore } from "../store/authStore";
+import { useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 
 interface FlatSnapshot {
@@ -68,11 +70,11 @@ interface FlatOption {
   advancePaise?: number;
 }
 
-const fmtRs = (paise: number) =>
-  `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-
 export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void }) {
   const { user, role, society } = useAuthStore();
+  const lang = useLangStore((s) => s.lang);
+  const t = useT();
+  const fmtRs = (paise: number) => formatCurrency(paise, lang);
   const isChairman = role === "chairman";
 
   const [period, setPeriod] = useState(() =>
@@ -202,7 +204,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
           rows,
         }),
       });
-      toast.success(`Opening balances proposed for ${period} — ask Chairman/Treasurer to approve`);
+      toast.success(t("monthClose.toastOpeningProposed"));
       setShowOpeningModal(false);
       await loadData();
       onUpdated?.();
@@ -228,7 +230,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
         method: "POST",
         body: JSON.stringify({ period }),
       });
-      toast.success(`Month close proposed for ${period}`);
+      toast.success(t("monthClose.toastProposed", { period: formatPeriod(period, lang) }));
       await loadData();
       onUpdated?.();
     } catch (err) {
@@ -239,7 +241,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
   async function handleApproveClose(id: string) {
     try {
       await apiRequest(`/billing/month-close/${id}/approve`, { method: "POST" });
-      toast.success(`Month ${period} closed and locked`);
+      toast.success(t("monthClose.toastApproved", { period: formatPeriod(period, lang) }));
       await loadData();
       onUpdated?.();
     } catch (err) {
@@ -262,7 +264,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
     if (!reasonModal) return;
     const reason = modalReason.trim();
     if (!reason) {
-      toast.error("Reason is required");
+      toast.error(t("billing.toastEnterReason"));
       return;
     }
     try {
@@ -271,19 +273,19 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
           method: "POST",
           body: JSON.stringify({ reason }),
         });
-        toast.success(`Month close proposal rejected for ${period}`);
+        toast.success(t("monthClose.toastRejected"));
       } else if (reasonModal.mode === "reject_adj") {
         await apiRequest(`/billing/adjustments/${reasonModal.id}/reject`, {
           method: "POST",
           body: JSON.stringify({ reason }),
         });
-        toast.success("Adjustment rejected");
+        toast.success(t("monthClose.toastAdjRejected"));
       } else {
         await apiRequest(`/billing/month-close/${reasonModal.id}/reopen`, {
           method: "POST",
           body: JSON.stringify({ reason }),
         });
-        toast.success(`Month ${period} reopened (previous snapshot archived)`);
+        toast.success(t("monthClose.toastReopened", { period: formatPeriod(period, lang) }));
       }
       setReasonModal(null);
       setModalReason("");
@@ -297,7 +299,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
   async function handleCancelClose(id: string) {
     try {
       await apiRequest(`/billing/month-close/${id}`, { method: "DELETE" });
-      toast.success(`Month close proposal cancelled for ${period}`);
+      toast.success(t("monthClose.toastCancelled"));
       await loadData();
       onUpdated?.();
     } catch (err) {
@@ -324,7 +326,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
           reason: adjReason.trim(),
         }),
       });
-      toast.success("Adjustment proposed for approval");
+      toast.success(t("monthClose.toastAdjProposed"));
       setAdjAmountRupees("");
       setAdjReason("");
       setAdjTargetPeriod("");
@@ -337,7 +339,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
   async function handleApproveAdjustment(id: string) {
     try {
       await apiRequest(`/billing/adjustments/${id}/approve`, { method: "POST" });
-      toast.success("Adjustment approved & applied");
+      toast.success(t("monthClose.toastAdjApproved"));
       await loadData();
       onUpdated?.();
     } catch (err) {
@@ -353,7 +355,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
   async function handleCancelAdjustment(id: string) {
     try {
       await apiRequest(`/billing/adjustments/${id}`, { method: "DELETE" });
-      toast.success("Adjustment cancelled");
+      toast.success(t("monthClose.toastAdjCancelled"));
       await loadData();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to cancel adjustment");
@@ -410,7 +412,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
         <div className="flex flex-wrap items-center gap-3">
           <div className="w-40">
-            <label className={labelCls}>Accounting Month</label>
+            <label className={labelCls}>{t("monthClose.accountingMonth")}</label>
             <MonthPicker value={period} onChange={setPeriod} />
           </div>
           <div className="pt-5">
@@ -438,7 +440,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
           >
             <Download className="h-3.5 w-3.5" />
-            Export CSV
+            {t("monthClose.exportCsv")}
           </button>
           <button
             type="button"
@@ -446,7 +448,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
           >
             <Printer className="h-3.5 w-3.5" />
-            Print / PDF
+            {t("monthClose.printReport")}
           </button>
           {!activeClosing && (
             <>
@@ -455,7 +457,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                 onClick={openOpeningBalancesModal}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700"
               >
-                Set Opening Balances
+                {t("monthClose.setOpeningBalances")}
               </button>
               <button
                 type="button"
@@ -463,7 +465,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                 className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
               >
                 <Lock className="h-3.5 w-3.5" />
-                Propose Close
+                {t("monthClose.proposeClose")}
               </button>
             </>
           )}
@@ -477,7 +479,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    Approve &amp; Lock
+                    {t("monthClose.approveClose")}
                   </button>
                   <button
                     type="button"
@@ -485,7 +487,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                     className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700"
                   >
                     <XCircle className="h-3.5 w-3.5" />
-                    Reject
+                    {t("monthClose.rejectClose")}
                   </button>
                 </>
               )}
@@ -496,7 +498,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                   className="inline-flex items-center gap-1.5 rounded-xl bg-slate-200 px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-100"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Cancel Proposal
+                  {t("monthClose.cancelClose")}
                 </button>
               )}
             </>
@@ -517,7 +519,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                 className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Reopen (Chairman)
+                {t("monthClose.reopenMonth")}
               </button>
             </>
           )}
@@ -528,45 +530,45 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       {displayTotals && (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
-            <p className="text-xs text-slate-500">Billed / Penalty</p>
+            <p className="text-xs text-slate-500">{t("monthClose.billed")} / {t("billing.penalty")}</p>
             <p className="mt-1 text-lg font-bold text-slate-900 dark:text-white">
               {fmtRs(displayTotals.totalBilledPaise)}
             </p>
-            <p className="text-xs text-amber-600">Penalty: {fmtRs(displayTotals.totalPenaltyPaise)}</p>
+            <p className="text-xs text-amber-600">{t("billing.penalty")}: {fmtRs(displayTotals.totalPenaltyPaise)}</p>
           </div>
           <div className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
-            <p className="text-xs text-slate-500">Collected / Expenses</p>
+            <p className="text-xs text-slate-500">{t("monthClose.collected")} / {t("monthClose.totalExpenses")}</p>
             <p className="mt-1 text-lg font-bold text-emerald-600">
               {fmtRs(displayTotals.totalCollectedPaise)}
             </p>
-            <p className="text-xs text-slate-500">Expenses: {fmtRs(displayTotals.totalExpensesPaise)}</p>
+            <p className="text-xs text-slate-500">{t("monthClose.totalExpenses")}: {fmtRs(displayTotals.totalExpensesPaise)}</p>
           </div>
           <div className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
-            <p className="text-xs text-slate-500">Closing Arrears / Advance</p>
+            <p className="text-xs text-slate-500">{t("monthClose.closingArrears")} / {t("monthClose.closingAdvance")}</p>
             <p className="mt-1 text-lg font-bold text-rose-600">
               {fmtRs(displayTotals.totalPendingPaise)}
             </p>
-            <p className="text-xs text-indigo-600">Advance: {fmtRs(displayTotals.totalAdvancePaise)}</p>
+            <p className="text-xs text-indigo-600">{t("monthClose.closingAdvance")}: {fmtRs(displayTotals.totalAdvancePaise)}</p>
           </div>
           <div className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
-            <p className="text-xs text-slate-500">Bank / Cash Balance</p>
+            <p className="text-xs text-slate-500">{t("monthClose.bankBalance")} / {t("monthClose.cashBalance")}</p>
             <p className="mt-1 text-lg font-bold text-slate-900 dark:text-white">
-              Bank: {fmtRs(displayTotals.bankBalancePaise)}
+              {t("monthClose.bankBalance")}: {fmtRs(displayTotals.bankBalancePaise)}
             </p>
-            <p className="text-xs text-slate-500">Cash: {fmtRs(displayTotals.cashBalancePaise)}</p>
+            <p className="text-xs text-slate-500">{t("monthClose.cashBalance")}: {fmtRs(displayTotals.cashBalancePaise)}</p>
           </div>
         </div>
       )}
 
       {activeClosing && (
         <div className="rounded-xl bg-slate-50 px-4 py-2.5 text-xs text-slate-600 dark:bg-slate-800/60 dark:text-slate-300">
-          Proposed by <b>{activeClosing.proposedByName}</b> on{" "}
-          {new Date(activeClosing.proposedAt).toLocaleDateString("en-IN")}
+          {t("expenses.proposedBy")}: <b>{activeClosing.proposedByName}</b> ·{" "}
+          {formatDate(activeClosing.proposedAt, lang)}
           {activeClosing.approvedByName && activeClosing.approvedAt && (
             <>
               {" "}
-              · Approved by <b>{activeClosing.approvedByName}</b> on{" "}
-              {new Date(activeClosing.approvedAt).toLocaleDateString("en-IN")}
+              · {t("expenses.approvedBy")}: <b>{activeClosing.approvedByName}</b> ·{" "}
+              {formatDate(activeClosing.approvedAt, lang)}
             </>
           )}
         </div>
@@ -578,9 +580,9 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                ["all", "All Flats"],
-                ["arrears", "With Arrears"],
-                ["advance", "With Advance"],
+                ["all", t("monthClose.allFlats")],
+                ["arrears", t("monthClose.onlyArrears")],
+                ["advance", t("monthClose.onlyAdvance")],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -602,7 +604,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
             <input
               value={flatSearch}
               onChange={(e) => setFlatSearch(e.target.value)}
-              placeholder="Filter flat no..."
+              placeholder={t("monthClose.filterFlatPlaceholder")}
               className="w-full rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-white"
             />
           </div>
@@ -612,20 +614,20 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
           <table className="w-full min-w-[640px] text-left text-xs">
             <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-300">
               <tr>
-                <th className="px-4 py-3">Flat</th>
-                <th className="px-4 py-3 text-right">Opening</th>
-                <th className="px-4 py-3 text-right">Billed</th>
-                <th className="px-4 py-3 text-right">Penalty</th>
-                <th className="px-4 py-3 text-right">Collected</th>
-                <th className="px-4 py-3 text-right">Closing Arrears</th>
-                <th className="px-4 py-3 text-right">Closing Advance</th>
+                <th className="px-4 py-3">{t("common.flat")}</th>
+                <th className="px-4 py-3 text-right">{t("monthClose.opening")}</th>
+                <th className="px-4 py-3 text-right">{t("monthClose.billed")}</th>
+                <th className="px-4 py-3 text-right">{t("billing.penalty")}</th>
+                <th className="px-4 py-3 text-right">{t("monthClose.collected")}</th>
+                <th className="px-4 py-3 text-right">{t("monthClose.closingArrears")}</th>
+                <th className="px-4 py-3 text-right">{t("monthClose.closingAdvance")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {loading ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-6 text-center text-slate-400">
-                    Loading closing snapshot…
+                    {t("monthClose.loadingSnapshot")}
                   </td>
                 </tr>
               ) : (
@@ -734,12 +736,12 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
             </div>
           </div>
           <div>
-            <label className={labelCls}>Reason (required)</label>
+            <label className={labelCls}>{t("common.reason")} ({t("common.required")})</label>
             <input
               required
               value={adjReason}
               onChange={(e) => setAdjReason(e.target.value)}
-              placeholder="e.g. Refund advance on flat sale / Reversal for closed month"
+              placeholder={t("billing.waiveReasonPlaceholder")}
               className={inputCls}
             />
           </div>
@@ -748,16 +750,16 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
             disabled={isClosed}
             className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
           >
-            Propose Adjustment
+            {t("monthClose.proposeAdjustment")}
           </button>
         </form>
 
         <div className="space-y-2 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-            Adjustments &amp; Reversals Queue
+            {t("monthClose.adjustmentsTitle")}
           </h3>
           {adjustments.length === 0 ? (
-            <p className="text-xs text-slate-400">No adjustments recorded yet.</p>
+            <p className="text-xs text-slate-400">{t("billing.noPayments")}</p>
           ) : (
             <div className="max-h-72 space-y-2 overflow-auto">
               {adjustments.map((a) => (
@@ -768,13 +770,13 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-semibold">
-                        Flat {a.flatNo || "-"} · {fmtRs(a.amountPaise)}
+                        {t("common.flat")} {a.flatNo || "-"} · {fmtRs(a.amountPaise)}
                       </span>
                       <StatusBadge status={a.status} />
                     </div>
                     <p className="mt-0.5 text-slate-500">
-                      {a.kind.replace("_", " ")} · Open {a.openPeriod}
-                      {a.targetPeriod ? ` (Ref ${a.targetPeriod})` : ""} — {a.reason}
+                      {a.kind.replace("_", " ")} · {a.openPeriod}
+                      {a.targetPeriod ? ` (${a.targetPeriod})` : ""} — {a.reason}
                     </p>
                   </div>
                   {a.status === "proposed" && (
@@ -786,14 +788,14 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                             onClick={() => handleApproveAdjustment(a.id)}
                             className="rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700"
                           >
-                            Approve
+                            {t("monthClose.approveAdj")}
                           </button>
                           <button
                             type="button"
                             onClick={() => handleRejectAdjustment(a.id)}
                             className="rounded-lg bg-rose-600 px-2.5 py-1.5 font-semibold text-white hover:bg-rose-700"
                           >
-                            Reject
+                            {t("monthClose.rejectAdj")}
                           </button>
                         </>
                       )}
@@ -803,7 +805,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                           onClick={() => handleCancelAdjustment(a.id)}
                           className="rounded-lg bg-slate-200 px-2.5 py-1.5 font-semibold text-slate-800 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-100"
                         >
-                          Cancel
+                          {t("monthClose.cancelAdj")}
                         </button>
                       )}
                     </div>
@@ -818,14 +820,14 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       <Modal
         open={showOpeningModal}
         onClose={() => setShowOpeningModal(false)}
-        title={`Set Opening / Go-Live Balances (${period})`}
-        subtitle="Enter existing arrears/advances per flat and society Bank & Cash balances as of this month close. Requires second office bearer approval."
+        title={`${t("monthClose.openingModalTitle")} (${period})`}
+        subtitle={t("monthClose.openingModalSub")}
         maxWidth="max-w-2xl"
       >
         <form onSubmit={handleProposeOpeningBalances} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className={labelCls}>Opening Bank Balance (₹)</label>
+              <label className={labelCls}>{t("monthClose.bankBalance")} (₹)</label>
               <input
                 type="number"
                 step="0.01"
@@ -835,7 +837,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
               />
             </div>
             <div>
-              <label className={labelCls}>Opening Cash Balance (₹)</label>
+              <label className={labelCls}>{t("monthClose.cashBalance")} (₹)</label>
               <input
                 type="number"
                 step="0.01"
@@ -918,13 +920,13 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
               onClick={() => setShowOpeningModal(false)}
               className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
             >
-              Cancel
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
             >
-              Propose Opening Balances
+              {t("monthClose.saveOpening")}
             </button>
           </div>
         </form>
@@ -935,29 +937,23 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
         onClose={() => setReasonModal(null)}
         title={
           reasonModal?.mode === "reject"
-            ? "Reject Month Close Proposal"
+            ? t("monthClose.reasonTitleReject")
             : reasonModal?.mode === "reject_adj"
-              ? "Reject Adjustment Proposal"
-              : "Reopen Closed Month"
+              ? t("monthClose.reasonTitleRejectAdj")
+              : t("monthClose.reasonTitleReopen")
         }
-        subtitle={`Period: ${period}`}
+        subtitle={`${t("receipt.period")}: ${formatPeriod(period, lang)}`}
         maxWidth="max-w-md"
       >
         <form onSubmit={handleConfirmReasonModal} className="space-y-4">
           <div>
-            <label className={labelCls}>Reason (required)</label>
+            <label className={labelCls}>{t("common.reason")} ({t("common.required")})</label>
             <input
               required
               autoFocus
               value={modalReason}
               onChange={(e) => setModalReason(e.target.value)}
-              placeholder={
-                reasonModal?.mode === "reject"
-                  ? "e.g. Missing bank entry for flat 102"
-                  : reasonModal?.mode === "reject_adj"
-                    ? "e.g. Incorrect adjustment amount"
-                    : "e.g. Need to record missed expense before locking"
-              }
+              placeholder={t("billing.waiveReasonPlaceholder")}
               className={inputCls}
             />
           </div>
@@ -967,13 +963,13 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
               onClick={() => setReasonModal(null)}
               className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
             >
-              Cancel
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
             >
-              {reasonModal?.mode === "reopen" ? "Reopen Month" : "Reject Proposal"}
+              {reasonModal?.mode === "reopen" ? t("monthClose.reopenMonth") : t("monthClose.rejectClose")}
             </button>
           </div>
         </form>
@@ -986,7 +982,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
             <div className="mx-auto max-w-4xl rounded-2xl bg-white p-6 text-slate-900 shadow-2xl print:max-w-none print:rounded-none print:p-0 print:shadow-none">
               <div className="no-print mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
                 <span className="text-sm font-semibold text-slate-700">
-                  Month Closing Report — {period}
+                  {t("monthClose.printReport")} — {formatPeriod(period, lang)}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -995,13 +991,13 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                     className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    Print / Save PDF
+                    {t("common.print")}
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowPrintReport(false)}
                     className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                    aria-label="Close report"
+                    aria-label={t("common.close")}
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -1009,47 +1005,43 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
               </div>
 
               <div className="text-center">
-                <h1 className="text-lg font-bold uppercase">{society?.name || "Housing Society"}</h1>
+                <h1 className="text-lg font-bold uppercase">{society?.name || t("nav.societyPortal")}</h1>
                 <p className="text-xs font-semibold">
-                  Month Closing Balance Report — {period} (
-                  {activeClosing?.status === "approved"
-                    ? `Closed v${activeClosing.version}`
-                    : "Preview / Open"}
-                  )
+                  {t("monthClose.printReport")} — {formatPeriod(period, lang)}
                 </p>
               </div>
 
               <div className="mt-4 grid grid-cols-4 gap-2 border border-black p-2.5 text-xs">
                 <div>
-                  <span className="text-slate-600">Billed:</span>{" "}
+                  <span className="text-slate-600">{t("monthClose.billed")}:</span>{" "}
                   <b>{fmtRs(displayTotals.totalBilledPaise)}</b>
                 </div>
                 <div>
-                  <span className="text-slate-600">Penalty:</span>{" "}
+                  <span className="text-slate-600">{t("billing.penalty")}:</span>{" "}
                   <b>{fmtRs(displayTotals.totalPenaltyPaise)}</b>
                 </div>
                 <div>
-                  <span className="text-slate-600">Collected:</span>{" "}
+                  <span className="text-slate-600">{t("monthClose.collected")}:</span>{" "}
                   <b>{fmtRs(displayTotals.totalCollectedPaise)}</b>
                 </div>
                 <div>
-                  <span className="text-slate-600">Expenses:</span>{" "}
+                  <span className="text-slate-600">{t("monthClose.totalExpenses")}:</span>{" "}
                   <b>{fmtRs(displayTotals.totalExpensesPaise)}</b>
                 </div>
                 <div>
-                  <span className="text-slate-600">Closing Arrears:</span>{" "}
+                  <span className="text-slate-600">{t("monthClose.closingArrears")}:</span>{" "}
                   <b>{fmtRs(displayTotals.totalPendingPaise)}</b>
                 </div>
                 <div>
-                  <span className="text-slate-600">Closing Advance:</span>{" "}
+                  <span className="text-slate-600">{t("monthClose.closingAdvance")}:</span>{" "}
                   <b>{fmtRs(displayTotals.totalAdvancePaise)}</b>
                 </div>
                 <div>
-                  <span className="text-slate-600">Bank Balance:</span>{" "}
+                  <span className="text-slate-600">{t("monthClose.bankBalance")}:</span>{" "}
                   <b>{fmtRs(displayTotals.bankBalancePaise)}</b>
                 </div>
                 <div>
-                  <span className="text-slate-600">Cash Balance:</span>{" "}
+                  <span className="text-slate-600">{t("monthClose.cashBalance")}:</span>{" "}
                   <b>{fmtRs(displayTotals.cashBalancePaise)}</b>
                 </div>
               </div>
@@ -1057,13 +1049,13 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
               <table className="mt-4 w-full border-collapse border border-black text-xs">
                 <thead>
                   <tr className="bg-slate-100">
-                    <th className="border border-black px-2 py-1 text-left">Flat</th>
-                    <th className="border border-black px-2 py-1 text-right">Opening</th>
-                    <th className="border border-black px-2 py-1 text-right">Billed</th>
-                    <th className="border border-black px-2 py-1 text-right">Penalty</th>
-                    <th className="border border-black px-2 py-1 text-right">Collected</th>
-                    <th className="border border-black px-2 py-1 text-right">Closing Arrears</th>
-                    <th className="border border-black px-2 py-1 text-right">Closing Advance</th>
+                    <th className="border border-black px-2 py-1 text-left">{t("common.flat")}</th>
+                    <th className="border border-black px-2 py-1 text-right">{t("monthClose.opening")}</th>
+                    <th className="border border-black px-2 py-1 text-right">{t("monthClose.billed")}</th>
+                    <th className="border border-black px-2 py-1 text-right">{t("billing.penalty")}</th>
+                    <th className="border border-black px-2 py-1 text-right">{t("monthClose.collected")}</th>
+                    <th className="border border-black px-2 py-1 text-right">{t("monthClose.closingArrears")}</th>
+                    <th className="border border-black px-2 py-1 text-right">{t("monthClose.closingAdvance")}</th>
                   </tr>
                 </thead>
                 <tbody>

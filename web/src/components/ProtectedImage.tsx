@@ -1,10 +1,11 @@
 import { X, ZoomIn } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useScrollLock } from "../lib/useScrollLock";
+import { useT } from "../store/langStore";
 
 export default function ProtectedImage({
   fileKey,
-  alt = "Attachment",
+  alt,
   className = "mt-3 max-h-64 rounded-xl border border-slate-200 object-cover dark:border-slate-700",
   zoomable = true,
 }: {
@@ -13,6 +14,7 @@ export default function ProtectedImage({
   className?: string;
   zoomable?: boolean;
 }) {
+  const t = useT();
   const [src, setSrc] = useState<string | null>(null);
   const [zoomOpen, setZoomOpen] = useState(false);
   useScrollLock(zoomOpen);

@@ -26,8 +26,9 @@ import { Pagination, type PaginationMeta } from "../components/Pagination";
 import ReceiptModal, { type ReceiptData } from "../components/ReceiptModal";
 import ReconciliationTab from "../components/ReconciliationTab";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatCard, StatusBadge } from "../components/ui";
+import { formatCurrency, formatNumber, formatPeriod } from "../lib/format";
 import { COMMITTEE_ROLES, useAuthStore } from "../store/authStore";
-import { useT } from "../store/langStore";
+import { useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 
 interface Bill {
@@ -225,17 +226,22 @@ export default function BillingPage() {
         method: "POST",
         body: JSON.stringify({ period }),
       });
-      toast.success(`Generated ${res.generatedCount} bill(s) for ${period}`);
+      toast.success(
+        t("billing.toastBillsGenerated", {
+          count: res.generatedCount,
+          period: formatPeriod(period, useLangStore.getState().lang),
+        }),
+      );
       await loadAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to generate bills");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
   async function handleSubmitUtr(bill: Bill) {
     const utr = (utrByBill[bill.id] || "").replace(/\D/g, "");
     if (!/^\d{12}$/.test(utr)) {
-      toast.error("Please enter a valid 12-digit numeric UPI UTR number.");
+      toast.error(t("billing.toastEnterUtr"));
       return;
     }
     const due = Math.max(
@@ -245,7 +251,7 @@ export default function BillingPage() {
     const customRupees = amountByBill[bill.id]?.trim();
     const amountPaise = customRupees ? Math.round(Number(customRupees) * 100) : due;
     if (!Number.isFinite(amountPaise) || amountPaise <= 0) {
-      toast.error("Please enter a valid payment amount.");
+      toast.error(t("billing.toastInvalidAmount"));
       return;
     }
     try {
@@ -261,12 +267,12 @@ export default function BillingPage() {
       });
       setPayments((prev) => [{ ...res.payment, flatNo: bill.flatNo }, ...prev]);
       setPayPage(1);
-      toast.success("Payment submitted for treasurer verification");
+      toast.success(t("billing.toastUtrSubmitted"));
       setUtrByBill((prev) => ({ ...prev, [bill.id]: "" }));
       setAmountByBill((prev) => ({ ...prev, [bill.id]: "" }));
       await Promise.all([loadAll(), loadPayments(1)]);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to submit UTR");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -286,10 +292,10 @@ export default function BillingPage() {
           reason: "Late Payment Penalty",
         }),
       });
-      toast.success(`Updated penalty on Flat ${bill.flatNo}`);
+      toast.success(t("billing.toastPenaltyAdded", { flat: bill.flatNo }));
       await loadAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to adjust penalty");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     } finally {
       setPenalizingId(null);
     }
@@ -300,7 +306,7 @@ export default function BillingPage() {
     if (!reverseTarget) return;
     const reason = reverseReason.trim();
     if (!reason) {
-      toast.error("Reason is required to reverse a verified payment");
+      toast.error(t("billing.toastEnterReason"));
       return;
     }
     try {
@@ -308,12 +314,12 @@ export default function BillingPage() {
         method: "POST",
         body: JSON.stringify({ reason }),
       });
-      toast.success(`Payment for Flat ${reverseTarget.flatNo} reversed`);
+      toast.success(t("billing.toastReversed"));
       setReverseTarget(null);
       setReverseReason("");
       await Promise.all([loadAll(), loadPayments(payPage)]);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to reverse payment");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -322,7 +328,7 @@ export default function BillingPage() {
     if (!waiveTarget) return;
     const reason = waiveReason.trim();
     if (!reason) {
-      toast.error("Reason is required when waiving a penalty");
+      toast.error(t("billing.toastEnterReason"));
       return;
     }
     try {
@@ -333,12 +339,12 @@ export default function BillingPage() {
           reason,
         }),
       });
-      toast.success(`Waived penalty on Flat ${waiveTarget.bill.flatNo}`);
+      toast.success(t("billing.toastPenaltyWaived", { flat: waiveTarget.bill.flatNo }));
       setWaiveTarget(null);
       setWaiveReason("");
       await loadAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to waive penalty");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -356,10 +362,10 @@ export default function BillingPage() {
           autoBillingEnabled,
         }),
       });
-      toast.success("Late penalty settings saved");
+      toast.success(t("billing.toastRuleSaved"));
       await loadAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save settings");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -369,10 +375,10 @@ export default function BillingPage() {
         method: "POST",
         body: JSON.stringify({ action }),
       });
-      toast.success(action === "verify" ? "Payment verified & receipt issued" : "Payment rejected");
+      toast.success(action === "verify" ? t("billing.toastVerified") : t("billing.toastRejected"));
       await loadAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Verification failed");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -393,7 +399,7 @@ export default function BillingPage() {
     });
     setHeadName("");
     setHeadAmountRupees("");
-    setMessage("Charge head added.");
+    toast.success(t("billing.toastHeadAdded"));
     await loadAll();
   }
 
@@ -423,7 +429,7 @@ export default function BillingPage() {
       }),
     });
     setEditingHeadId(null);
-    setMessage("Charge head updated.");
+    toast.success(t("billing.toastHeadUpdated"));
     await loadAll();
   }
 
@@ -535,10 +541,10 @@ export default function BillingPage() {
         title={t("billing.title")}
         subtitle={
           isTenant
-            ? "View-only — maintenance payments are submitted by your flat owner"
+            ? t("dashboard.tenantDuesHidden")
             : society?.upiId
-              ? `Pay via UPI ID: ${society.upiId} and submit your UTR below`
-              : "Monthly maintenance bills and payment verification"
+              ? t("billing.upiInstructions", { upiId: society.upiId })
+              : t("billing.subtitle")
         }
         action={
           canManageBilling && (
@@ -594,7 +600,7 @@ export default function BillingPage() {
               }`}
             >
               <Settings2 className="h-3.5 w-3.5" />
-              {canManageBilling ? `${t("billing.tabHeads")} (${heads.length})` : "Penalty Rules"}
+              {canManageBilling ? `${t("billing.tabHeads")} (${heads.length})` : t("billing.penaltyRuleTitle")}
             </button>
           )}
           {canReconcile && (
@@ -620,7 +626,7 @@ export default function BillingPage() {
               }`}
             >
               <Lock className="h-3.5 w-3.5" />
-              Month Close
+              {t("billing.tabMonthClose")}
             </button>
           )}
         </div>
@@ -647,16 +653,16 @@ export default function BillingPage() {
                 <>
                   <StatCard
                     label={t("billing.totalBilled")}
-                    value={`₹${(totalBilledPaise / 100).toLocaleString("en-IN")}`}
+                    value={formatCurrency(totalBilledPaise, useLangStore.getState().lang)}
                     icon={CreditCard}
                     tone="indigo"
                   />
                   <StatCard
                     label={t("billing.collected")}
-                    value={`₹${(totalCollectedPaise / 100).toLocaleString("en-IN")}`}
+                    value={formatCurrency(totalCollectedPaise, useLangStore.getState().lang)}
                     hint={
                       totalBilledPaise > 0
-                        ? `${Math.round((totalCollectedPaise / totalBilledPaise) * 100)}% collected`
+                        ? `${Math.round((totalCollectedPaise / totalBilledPaise) * 100)}%`
                         : undefined
                     }
                     icon={CheckCircle2}
@@ -664,7 +670,7 @@ export default function BillingPage() {
                   />
                   <StatCard
                     label={t("billing.pending")}
-                    value={`₹${(totalPendingPaise / 100).toLocaleString("en-IN")}`}
+                    value={formatCurrency(totalPendingPaise, useLangStore.getState().lang)}
                     icon={IndianRupee}
                     tone={totalPendingPaise > 0 ? "amber" : "emerald"}
                   />
@@ -672,31 +678,20 @@ export default function BillingPage() {
               ) : (
                 <>
                   <StatCard
-                    label="Amount Payable"
-                    value={`₹${(totalPendingPaise / 100).toLocaleString("en-IN")}`}
-                    hint={
-                      totalPendingPaise > 0
-                        ? `${activeBills.filter((b) => b.status !== "paid").length} open bill(s)`
-                        : "All dues cleared"
-                    }
+                    label={t("billing.pending")}
+                    value={formatCurrency(totalPendingPaise, useLangStore.getState().lang)}
                     icon={IndianRupee}
                     tone={totalPendingPaise > 0 ? "amber" : "emerald"}
                   />
                   <StatCard
-                    label="Total Paid"
-                    value={`₹${(totalCollectedPaise / 100).toLocaleString("en-IN")}`}
-                    hint={`${payments.filter((p) => p.status === "verified").length} verified payment(s)`}
+                    label={t("billing.collected")}
+                    value={formatCurrency(totalCollectedPaise, useLangStore.getState().lang)}
                     icon={CheckCircle2}
                     tone="emerald"
                   />
                   <StatCard
-                    label="Awaiting Verification"
-                    value={payments.filter((p) => p.status === "submitted").length}
-                    hint={
-                      payments.some((p) => p.status === "submitted")
-                        ? "Treasurer will verify soon"
-                        : "No pending submissions"
-                    }
+                    label={t("billing.payHistory")}
+                    value={formatNumber(payments.filter((p) => p.status === "submitted").length, useLangStore.getState().lang)}
                     icon={CreditCard}
                     tone="indigo"
                   />
@@ -709,11 +704,10 @@ export default function BillingPage() {
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-indigo-50 p-4 text-sm ring-1 ring-indigo-200 dark:bg-indigo-500/10 dark:ring-indigo-500/30">
               <div className="min-w-0">
                 <p className="font-bold text-indigo-950 dark:text-indigo-200">
-                  Pay ₹{(totalPendingPaise / 100).toLocaleString("en-IN")} via UPI
+                  {t("billing.payViaUpi", { amount: formatNumber(totalPendingPaise / 100, useLangStore.getState().lang) })}
                 </p>
                 <p className="mt-0.5 text-xs text-indigo-800 dark:text-indigo-300">
-                  Send to <code className="break-all font-mono font-bold">{society.upiId}</code>, then enter
-                  your 12-digit UTR below.
+                  {t("billing.upiInstructions", { upiId: society.upiId })}
                 </p>
               </div>
               <button
@@ -721,13 +715,13 @@ export default function BillingPage() {
                 onClick={() => {
                   navigator.clipboard.writeText(society.upiId || "");
                   setCopiedUpi(true);
-                  toast.success("UPI ID copied");
+                  toast.success(t("billing.upiCopied"));
                   setTimeout(() => setCopiedUpi(false), 2000);
                 }}
                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 sm:min-h-0"
               >
                 {copiedUpi ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedUpi ? "Copied" : "Copy UPI ID"}
+                {copiedUpi ? t("common.copied") : t("billing.copyUpi")}
               </button>
             </div>
           )}
@@ -786,7 +780,7 @@ export default function BillingPage() {
                         setBillSearch(e.target.value);
                         setBillPage(1);
                       }}
-                      placeholder="Flat no..."
+                      placeholder={t("billing.searchFlatPlaceholder")}
                       className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-500 sm:w-32"
                     />
                   </div>
@@ -796,18 +790,18 @@ export default function BillingPage() {
                     <button
                       onClick={exportFilteredBillsCsv}
                       className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
-                      title="Export filtered bills as CSV"
+                      title={t("billing.filteredCsv")}
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Export CSV
+                      {t("billing.filteredCsv")}
                     </button>
                     <button
                       onClick={() => setShowPaidReport(true)}
                       className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
-                      title="Print / export filtered bills as PDF"
+                      title={t("billing.filteredPdf")}
                     >
                       <Printer className="h-3.5 w-3.5" />
-                      Print / PDF
+                      {t("billing.filteredPdf")}
                     </button>
                   </>
                 )}
@@ -818,8 +812,8 @@ export default function BillingPage() {
           {filteredBills.length === 0 ? (
             <EmptyState
               icon={CreditCard}
-              title="No matching bills"
-              description="Try clearing your filters or generate bills for the current period."
+              title={t("billing.noBills")}
+              description={t("dashboard.noBills")}
             />
           ) : (
             <>
@@ -838,7 +832,7 @@ export default function BillingPage() {
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <p className="text-sm font-bold text-slate-900 dark:text-white">
-                            Flat {b.flatNo}
+                            {t("common.flat")} {b.flatNo}
                           </p>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
                             {monthLabel} · {b.billNo}
@@ -847,45 +841,45 @@ export default function BillingPage() {
                         <div className="flex flex-col items-end gap-1">
                           <StatusBadge status={b.status} />
                           <span className="text-sm font-bold text-slate-900 dark:text-white">
-                            Due: ₹{(due / 100).toLocaleString("en-IN")}
+                            {t("billing.balanceDue")}: {formatCurrency(due, useLangStore.getState().lang)}
                           </span>
                         </div>
                       </div>
 
                       <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5 text-xs dark:bg-slate-800/70">
                         <div className="flex items-center justify-between">
-                          <span className="text-slate-500 dark:text-slate-400">Base</span>
+                          <span className="text-slate-500 dark:text-slate-400">{t("billing.base")}</span>
                           <span className="font-semibold text-slate-900 dark:text-white">
-                            ₹{(b.totalPaise / 100).toLocaleString("en-IN")}
+                            {formatCurrency(b.totalPaise, useLangStore.getState().lang)}
                           </span>
                         </div>
                         <div className="flex items-center justify-between">
-                          <span className="text-slate-500 dark:text-slate-400">Paid</span>
+                          <span className="text-slate-500 dark:text-slate-400">{t("billing.paidAmount")}</span>
                           <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                            ₹{(b.paidPaise / 100).toLocaleString("en-IN")}
+                            {formatCurrency(b.paidPaise, useLangStore.getState().lang)}
                           </span>
                         </div>
                         {b.arrearsPaise > 0 && (
                           <div className="flex items-center justify-between">
-                            <span className="text-slate-500 dark:text-slate-400">Arrears</span>
+                            <span className="text-slate-500 dark:text-slate-400">{t("billing.arrears")}</span>
                             <span className="font-semibold text-amber-700 dark:text-amber-400">
-                              ₹{(b.arrearsPaise / 100).toLocaleString("en-IN")}
+                              {formatCurrency(b.arrearsPaise, useLangStore.getState().lang)}
                             </span>
                           </div>
                         )}
                         {b.interestPaise > 0 && (
                           <div className="flex items-center justify-between">
-                            <span className="text-slate-500 dark:text-slate-400">Penalty</span>
+                            <span className="text-slate-500 dark:text-slate-400">{t("billing.penalty")}</span>
                             <span className="font-semibold text-rose-600 dark:text-rose-400">
-                              +₹{(b.interestPaise / 100).toLocaleString("en-IN")}
+                              +{formatCurrency(b.interestPaise, useLangStore.getState().lang)}
                             </span>
                           </div>
                         )}
                         {(b.advanceAppliedPaise ?? 0) > 0 && (
                           <div className="flex items-center justify-between">
-                            <span className="text-slate-500 dark:text-slate-400">Advance Adjusted</span>
+                            <span className="text-slate-500 dark:text-slate-400">{t("billing.advanceAdjusted")}</span>
                             <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                              -₹{((b.advanceAppliedPaise ?? 0) / 100).toLocaleString("en-IN")}
+                              -{formatCurrency(b.advanceAppliedPaise ?? 0, useLangStore.getState().lang)}
                             </span>
                           </div>
                         )}
@@ -902,8 +896,8 @@ export default function BillingPage() {
                               onChange={(e) =>
                                 setAmountByBill((prev) => ({ ...prev, [b.id]: e.target.value }))
                               }
-                              aria-label="Amount in rupees"
-                              placeholder="₹ Amount"
+                              aria-label={t("billing.amountPlaceholder")}
+                              placeholder={t("billing.amountPlaceholder")}
                               className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                             />
                             <input
@@ -916,7 +910,7 @@ export default function BillingPage() {
                                   [b.id]: e.target.value.replace(/\D/g, "").slice(0, 12),
                                 }))
                               }
-                              placeholder="12-digit UPI UTR"
+                              placeholder={t("billing.utrPlaceholder")}
                               className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-500"
                             />
                           </div>
@@ -924,7 +918,7 @@ export default function BillingPage() {
                             onClick={() => handleSubmitUtr(b)}
                             className="w-full rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                           >
-                            Submit Payment
+                            {t("common.submit")}
                           </button>
 
                           {isCommittee && (
@@ -934,7 +928,7 @@ export default function BillingPage() {
                                 className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
                               >
                                 <MessageCircle className="h-3.5 w-3.5" />
-                                WhatsApp
+                                {t("common.share")}
                               </button>
 
                               {canManageBilling && (
@@ -947,7 +941,7 @@ export default function BillingPage() {
                                       }
                                       className="rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:bg-rose-500/15 dark:text-rose-300"
                                     >
-                                      +₹{lateFeeRupees || 100} Penalty
+                                      +₹{lateFeeRupees || 100} {t("billing.penalty")}
                                     </button>
                                   )}
                                     {b.interestPaise > 0 && (
@@ -963,7 +957,7 @@ export default function BillingPage() {
                                         }
                                         className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
                                       >
-                                        Waive
+                                        {t("billing.waivePenaltyBtn")}
                                       </button>
                                     )}
                                   </div>
@@ -981,12 +975,12 @@ export default function BillingPage() {
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
                     <tr>
-                      <th className="whitespace-nowrap px-4 py-3">Flat / Month</th>
-                      <th className="whitespace-nowrap px-4 py-3">Breakdown</th>
-                      <th className="whitespace-nowrap px-4 py-3">Total Due</th>
-                      <th className="whitespace-nowrap px-4 py-3">Status</th>
-                      <th className="whitespace-nowrap px-4 py-3">Submit UPI UTR</th>
-                      <th className="whitespace-nowrap px-4 py-3 text-right">Actions</th>
+                      <th className="whitespace-nowrap px-4 py-3">{t("billing.colFlatMonth")}</th>
+                      <th className="whitespace-nowrap px-4 py-3">{t("billing.colBreakdown")}</th>
+                      <th className="whitespace-nowrap px-4 py-3">{t("billing.colTotalDue")}</th>
+                      <th className="whitespace-nowrap px-4 py-3">{t("common.status")}</th>
+                      <th className="whitespace-nowrap px-4 py-3">{t("billing.colSubmitUtr")}</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-right">{t("common.actions")}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1009,27 +1003,27 @@ export default function BillingPage() {
                             </div>
                           </td>
                           <td className="px-3 py-3 text-xs text-slate-600 dark:text-slate-300">
-                            <div>Base: ₹{(b.totalPaise / 100).toLocaleString("en-IN")}</div>
+                            <div>{t("billing.base")}: {formatCurrency(b.totalPaise, useLangStore.getState().lang)}</div>
                             {(b.arrearsPaise > 0 || b.interestPaise > 0 || (b.advanceAppliedPaise ?? 0) > 0) && (
                               <div className="mt-0.5 flex flex-wrap gap-x-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                                 {b.arrearsPaise > 0 && (
-                                  <span>Arrears ₹{(b.arrearsPaise / 100).toLocaleString("en-IN")}</span>
+                                  <span>{t("billing.arrears")} {formatCurrency(b.arrearsPaise, useLangStore.getState().lang)}</span>
                                 )}
                                 {b.interestPaise > 0 && (
                                   <span className="font-semibold text-rose-600 dark:text-rose-400">
-                                    + ₹{(b.interestPaise / 100).toLocaleString("en-IN")} penalty
+                                    + {formatCurrency(b.interestPaise, useLangStore.getState().lang)} {t("billing.penalty")}
                                   </span>
                                 )}
                                 {(b.advanceAppliedPaise ?? 0) > 0 && (
                                   <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                                    · Adv -₹{((b.advanceAppliedPaise ?? 0) / 100).toLocaleString("en-IN")}
+                                    · {t("billing.advanceAdjusted")} -{formatCurrency(b.advanceAppliedPaise ?? 0, useLangStore.getState().lang)}
                                   </span>
                                 )}
                               </div>
                             )}
                           </td>
                           <td className="whitespace-nowrap px-3 py-3 font-semibold text-slate-900 dark:text-white">
-                            ₹{(due / 100).toLocaleString("en-IN")}
+                            {formatCurrency(due, useLangStore.getState().lang)}
                           </td>
                           <td className="whitespace-nowrap px-3 py-3">
                             <StatusBadge status={b.status} />
@@ -1045,7 +1039,7 @@ export default function BillingPage() {
                                   onChange={(e) =>
                                     setAmountByBill((prev) => ({ ...prev, [b.id]: e.target.value }))
                                   }
-                                  aria-label="Amount in rupees"
+                                  aria-label={t("billing.amountPlaceholder")}
                                   className="w-16 rounded-lg border border-slate-300 bg-transparent px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700"
                                 />
                                 <input
@@ -1058,23 +1052,23 @@ export default function BillingPage() {
                                       [b.id]: e.target.value.replace(/\D/g, "").slice(0, 12),
                                     }))
                                   }
-                                  placeholder="12-digit UTR"
+                                  placeholder={t("billing.utrPlaceholder")}
                                   className="w-24 rounded-lg border border-slate-300 bg-transparent px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700"
                                 />
                                 <button
                                   onClick={() => handleSubmitUtr(b)}
                                   className="whitespace-nowrap rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
                                 >
-                                  Submit
+                                  {t("common.submit")}
                                 </button>
                               </div>
                             ) : (
                               <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                                 {b.status === "rolled_over"
-                                  ? "Carried Forward"
+                                  ? t("billing.carriedForward")
                                   : isTenant && b.status !== "paid"
-                                    ? "Owner pays"
-                                    : "Settled"}
+                                    ? t("role.owner")
+                                    : t("status.paid")}
                               </span>
                             )}
                           </td>
@@ -1090,7 +1084,7 @@ export default function BillingPage() {
                                           handleAddPenalty(b, Number(lateFeeRupees || 100))
                                         }
                                         className="whitespace-nowrap rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:bg-rose-500/15 dark:text-rose-300"
-                                        title="Add late penalty"
+                                        title={t("billing.addPenaltyBtn")}
                                       >
                                         +₹{lateFeeRupees || 100}
                                       </button>
@@ -1107,7 +1101,7 @@ export default function BillingPage() {
                                           )
                                         }
                                         className="whitespace-nowrap rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-                                        title="Waive 1 month penalty"
+                                        title={t("billing.waiveTitle")}
                                       >
                                         -₹{Math.min(b.interestPaise / 100, Number(lateFeeRupees || 100))}
                                       </button>
@@ -1117,7 +1111,8 @@ export default function BillingPage() {
                                 <button
                                   onClick={() => shareBillWhatsApp(b)}
                                   className="inline-flex items-center rounded-lg bg-emerald-50 p-1.5 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
-                                  title="Share on WhatsApp"
+                                  title={t("common.share")}
+                                  aria-label={t("common.share")}
                                 >
                                   <MessageCircle className="h-4 w-4" />
                                 </button>
@@ -1134,7 +1129,7 @@ export default function BillingPage() {
               {totalPages > 1 && (
                 <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                   <span>
-                    Page {safePage} of {totalPages} ({filteredBills.length} bills)
+                    {t("common.pageOf", { page: safePage, pages: totalPages })} ({filteredBills.length})
                   </span>
                   <div className="flex gap-2">
                     <button
@@ -1142,14 +1137,14 @@ export default function BillingPage() {
                       onClick={() => setBillPage((p) => Math.max(1, p - 1))}
                       className="rounded-lg bg-white px-3 py-1.5 font-semibold ring-1 ring-slate-200 disabled:opacity-40 dark:bg-slate-900 dark:ring-slate-800"
                     >
-                      Previous
+                      {t("common.previous")}
                     </button>
                     <button
                       disabled={safePage >= totalPages}
                       onClick={() => setBillPage((p) => Math.min(totalPages, p + 1))}
                       className="rounded-lg bg-white px-3 py-1.5 font-semibold ring-1 ring-slate-200 disabled:opacity-40 dark:bg-slate-900 dark:ring-slate-800"
                     >
-                      Next
+                      {t("common.next")}
                     </button>
                   </div>
                 </div>
@@ -1163,7 +1158,7 @@ export default function BillingPage() {
             </h2>
             {payments.length === 0 ? (
               <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
-                No payments submitted yet.
+                {t("billing.noPayments")}
               </p>
             ) : (
               <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
@@ -1175,16 +1170,16 @@ export default function BillingPage() {
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-slate-900 dark:text-white">
-                          Flat {p.flatNo}
+                          {t("common.flat")} {p.flatNo}
                         </span>
                         <span className="font-medium text-slate-700 dark:text-slate-300">
-                          ₹{(p.amountPaise / 100).toLocaleString("en-IN")}
+                          {formatCurrency(p.amountPaise, useLangStore.getState().lang)}
                         </span>
                         <StatusBadge status={p.status} />
                       </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {p.method.toUpperCase()} · UTR: {p.utr || "N/A"}
-                        {p.receiptNo ? ` · Receipt: ${p.receiptNo}` : ""}
+                        {p.method.toUpperCase()} · UTR: {p.utr || "—"}
+                        {p.receiptNo ? ` · ${t("billing.receipt")}: ${p.receiptNo}` : ""}
                       </p>
                     </div>
 
@@ -1206,7 +1201,7 @@ export default function BillingPage() {
                               }}
                               className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300"
                             >
-                              Reverse
+                              {t("billing.reverse")}
                             </button>
                           )}
                         </>
@@ -1243,13 +1238,13 @@ export default function BillingPage() {
       {tab === "defaulters" && isCommittee && (
         <div className="space-y-4">
           <div className="flex items-center justify-between">
-            <p className="text-sm text-slate-600">
-              Total outstanding across {defaulters.length} flat(s):{" "}
-              <span className="font-bold text-slate-900">
-                ₹
-                {(
-                  defaulters.reduce((sum, d) => sum + d.totalDuePaise, 0) / 100
-                ).toLocaleString("en-IN")}
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              {t("billing.pending")} ({defaulters.length}):{" "}
+              <span className="font-bold text-slate-900 dark:text-white">
+                {formatCurrency(
+                  defaulters.reduce((sum, d) => sum + d.totalDuePaise, 0),
+                  useLangStore.getState().lang,
+                )}
               </span>
             </p>
             {defaulters.length > 0 && (
@@ -1258,7 +1253,7 @@ export default function BillingPage() {
                 className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
               >
                 <Download className="h-3.5 w-3.5" />
-                Export CSV
+                {t("common.exportCsv")}
               </button>
             )}
           </div>
@@ -1266,8 +1261,8 @@ export default function BillingPage() {
           {defaulters.length === 0 ? (
             <EmptyState
               icon={CheckCircle2}
-              title="Zero defaulters"
-              description="All generated bills are fully settled."
+              title={t("billing.noDefaulters")}
+              description={t("billing.noDefaulters")}
             />
           ) : (
             <>
@@ -1280,17 +1275,17 @@ export default function BillingPage() {
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-slate-900 dark:text-white">
-                          Flat {d.flatNo}
+                          {t("common.flat")} {d.flatNo}
                         </span>
                         <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
-                          {d.unpaidBillsCount} unpaid
+                          {d.unpaidBillsCount} {t("billing.unpaid")}
                         </span>
                       </div>
                       <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                        Periods: {d.periods.join(", ")}
+                        {d.periods.join(", ")}
                       </p>
                       <p className="mt-1 text-sm font-bold text-rose-600 dark:text-rose-400">
-                        Due: ₹{(d.totalDuePaise / 100).toLocaleString("en-IN")}
+                        {t("billing.balanceDue")}: {formatCurrency(d.totalDuePaise, useLangStore.getState().lang)}
                       </p>
                     </div>
                     <button
@@ -1298,7 +1293,7 @@ export default function BillingPage() {
                       className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
                     >
                       <MessageCircle className="h-3.5 w-3.5" />
-                      Remind
+                      {t("common.share")}
                     </button>
                   </div>
                 ))}
@@ -1308,11 +1303,11 @@ export default function BillingPage() {
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
                     <tr>
-                      <th className="px-5 py-3.5">Flat</th>
-                      <th className="px-5 py-3.5">Unpaid Bills</th>
-                      <th className="px-5 py-3.5">Periods</th>
-                      <th className="px-5 py-3.5">Total Due</th>
-                      <th className="px-5 py-3.5 text-right">Remind</th>
+                      <th className="px-5 py-3.5">{t("common.flat")}</th>
+                      <th className="px-5 py-3.5">{t("billing.unpaid")}</th>
+                      <th className="px-5 py-3.5">{t("receipt.period")}</th>
+                      <th className="px-5 py-3.5">{t("billing.colTotalDue")}</th>
+                      <th className="px-5 py-3.5 text-right">{t("common.share")}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1328,7 +1323,7 @@ export default function BillingPage() {
                           {d.periods.join(", ")}
                         </td>
                         <td className="px-5 py-3.5 font-bold text-rose-700 dark:text-rose-400">
-                          ₹{(d.totalDuePaise / 100).toLocaleString("en-IN")}
+                          {formatCurrency(d.totalDuePaise, useLangStore.getState().lang)}
                         </td>
                         <td className="px-5 py-3.5 text-right">
                           <button
@@ -1336,7 +1331,7 @@ export default function BillingPage() {
                             className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
                           >
                             <MessageCircle className="h-3.5 w-3.5" />
-                            WhatsApp
+                            {t("common.share")}
                           </button>
                         </td>
                       </tr>
@@ -1358,16 +1353,15 @@ export default function BillingPage() {
           >
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Late Payment Penalty Rule
+                {t("billing.penaltyRuleTitle")}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Automatically rolls unpaid prior bills into the next month&apos;s bill and adds the
-                configured penalty.
+                {t("billing.penaltyRuleDesc")}
               </p>
             </div>
             <div className="grid gap-3 sm:grid-cols-4">
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">Penalty Mode</label>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">{t("billing.penaltyMode")}</label>
                 <select
                   value={penaltyMode}
                   onChange={(e) =>
@@ -1377,15 +1371,15 @@ export default function BillingPage() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 >
-                  <option value="fixed_monthly">Fixed ₹ per unpaid month</option>
-                  <option value="percent_monthly">% Interest per month</option>
-                  <option value="none">No automatic penalty</option>
+                  <option value="fixed_monthly">{t("billing.modeFixed")}</option>
+                  <option value="percent_monthly">{t("billing.modePercent")}</option>
+                  <option value="none">{t("billing.modeNone")}</option>
                 </select>
               </div>
               {penaltyMode === "fixed_monthly" && (
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                    Monthly Penalty (₹)
+                    {t("billing.monthlyPenalty")}
                   </label>
                   <input
                     type="number"
@@ -1399,7 +1393,7 @@ export default function BillingPage() {
               {penaltyMode === "percent_monthly" && (
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                    Interest (% / month)
+                    {t("billing.interestPercent")}
                   </label>
                   <input
                     type="number"
@@ -1413,21 +1407,21 @@ export default function BillingPage() {
               )}
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                  Due Date Rule
+                  {t("billing.dueDateRule")}
                 </label>
                 <select
                   value={dueMode}
                   onChange={(e) => setDueMode(e.target.value as "end_of_month" | "fixed_day")}
                   className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
                 >
-                  <option value="end_of_month">Last day of month (28/30/31)</option>
-                  <option value="fixed_day">Fixed day of month</option>
+                  <option value="end_of_month">{t("billing.dueEndOfMonth")}</option>
+                  <option value="fixed_day">{t("billing.dueFixedDay")}</option>
                 </select>
               </div>
               {dueMode === "fixed_day" && (
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                    Due Day (1–28)
+                    {t("billing.dueDay")}
                   </label>
                   <input
                     type="number"
@@ -1444,7 +1438,7 @@ export default function BillingPage() {
                   type="submit"
                   className="w-full rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-700"
                 >
-                  Save Rule
+                  {t("billing.saveRule")}
                 </button>
               </div>
               <div className="sm:col-span-4">
@@ -1457,11 +1451,10 @@ export default function BillingPage() {
                   />
                   <span>
                     <span className="font-semibold text-slate-900 dark:text-white">
-                      Auto-generate monthly bills on the 1st at 00:00 IST
+                      {t("billing.autoBillTitle")}
                     </span>
                     <span className="block text-slate-500 dark:text-slate-400">
-                      Off by default so no society is auto-billed before opening balances and charge
-                      heads are verified.
+                      {t("billing.autoBillDesc")}
                     </span>
                   </span>
                 </label>
@@ -1479,7 +1472,7 @@ export default function BillingPage() {
                   required
                   value={headName}
                   onChange={(e) => setHeadName(e.target.value)}
-                  placeholder="Charge name (e.g. Sinking Fund)"
+                  placeholder={t("billing.headNamePlaceholder")}
                   className={inputCls}
                 />
                 <select
@@ -1487,9 +1480,9 @@ export default function BillingPage() {
                   onChange={(e) => setHeadBasis(e.target.value as "equal" | "per_sqft" | "fixed")}
                   className={inputCls}
                 >
-                  <option value="equal">Equal per flat</option>
-                  <option value="per_sqft">Per sq ft</option>
-                  <option value="fixed">Fixed</option>
+                  <option value="equal">{t("billing.basisEqual")}</option>
+                  <option value="per_sqft">{t("billing.basisSqft")}</option>
+                  <option value="fixed">{t("billing.basisFixed")}</option>
                 </select>
                 <input
                   required
@@ -1498,7 +1491,7 @@ export default function BillingPage() {
                   step="0.01"
                   value={headAmountRupees}
                   onChange={(e) => setHeadAmountRupees(e.target.value)}
-                  placeholder="Amount (₹)"
+                  placeholder={t("billing.headAmountPlaceholder")}
                   className={inputCls}
                 />
                 <button
@@ -1506,14 +1499,14 @@ export default function BillingPage() {
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
                 >
                   <Plus className="h-4 w-4" />
-                  Add Charge Head
+                  {t("billing.addHead")}
                 </button>
               </form>
 
           <div className="divide-y divide-slate-100 rounded-2xl bg-white shadow-xs ring-1 ring-slate-200/80 dark:divide-slate-800 dark:bg-slate-900 dark:ring-slate-800">
             {heads.length === 0 ? (
               <p className="px-5 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                No charge heads configured yet. Add one above.
+                {t("billing.noHeads")}
               </p>
             ) : heads.map((h) =>
               editingHeadId === h.id ? (
@@ -1535,9 +1528,9 @@ export default function BillingPage() {
                     }
                     className={inputCls}
                   >
-                    <option value="equal">Equal per flat</option>
-                    <option value="per_sqft">Per sq ft</option>
-                    <option value="fixed">Fixed</option>
+                    <option value="equal">{t("billing.basisEqual")}</option>
+                    <option value="per_sqft">{t("billing.basisSqft")}</option>
+                    <option value="fixed">{t("billing.basisFixed")}</option>
                   </select>
                   <input
                     required
@@ -1553,14 +1546,14 @@ export default function BillingPage() {
                       type="submit"
                       className="flex-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
                     >
-                      Save
+                      {t("common.save")}
                     </button>
                     <button
                       type="button"
                       onClick={() => setEditingHeadId(null)}
                       className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                     >
-                      Cancel
+                      {t("common.cancel")}
                     </button>
                   </div>
                 </form>
@@ -1569,8 +1562,8 @@ export default function BillingPage() {
                   <div className="min-w-0">
                     <p className="truncate font-semibold text-slate-900 dark:text-white">{h.name}</p>
                     <p className="text-xs text-slate-500 capitalize dark:text-slate-400">
-                      ₹{(h.defaultAmountPaise / 100).toLocaleString("en-IN")} ·{" "}
-                      {h.basis.replace("_", " ")}
+                      {formatCurrency(h.defaultAmountPaise, useLangStore.getState().lang)} ·{" "}
+                      {h.basis === "equal" ? t("billing.basisEqual") : h.basis === "per_sqft" ? t("billing.basisSqft") : t("billing.basisFixed")}
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
@@ -1579,7 +1572,7 @@ export default function BillingPage() {
                       className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                     >
                       <Pencil className="h-3 w-3" />
-                      Edit
+                      {t("common.edit")}
                     </button>
                     <button
                       onClick={() => handleToggleHead(h)}
@@ -1589,7 +1582,7 @@ export default function BillingPage() {
                           : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
                       }`}
                     >
-                      {h.active ? "Active" : "Paused"}
+                      {h.active ? t("common.active") : t("common.paused")}
                     </button>
                   </div>
                 </div>
@@ -1605,23 +1598,27 @@ export default function BillingPage() {
       <Modal
         open={Boolean(waiveTarget)}
         onClose={() => setWaiveTarget(null)}
-        title="Waive Penalty"
+        title={t("billing.waiveTitle")}
         subtitle={
           waiveTarget
-            ? `Flat ${waiveTarget.bill.flatNo} (${waiveTarget.bill.period}) — Waive ₹${Math.abs(waiveTarget.deltaRupees)}`
+            ? t("billing.waiveSub", {
+                flat: waiveTarget.bill.flatNo,
+                period: waiveTarget.bill.period,
+                amount: Math.abs(waiveTarget.deltaRupees),
+              })
             : ""
         }
         maxWidth="max-w-md"
       >
         <form onSubmit={handleConfirmWaive} className="space-y-4">
           <div>
-            <label className={labelCls}>Reason for Waiver (required)</label>
+            <label className={labelCls}>{t("billing.waiveReasonLabel")}</label>
             <input
               required
               autoFocus
               value={waiveReason}
               onChange={(e) => setWaiveReason(e.target.value)}
-              placeholder="e.g. First-time delay / paid via bank before due date"
+              placeholder={t("billing.waiveReasonPlaceholder")}
               className={inputCls}
             />
           </div>
@@ -1631,13 +1628,13 @@ export default function BillingPage() {
               onClick={() => setWaiveTarget(null)}
               className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
             >
-              Cancel
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
             >
-              Waive Penalty
+              {t("billing.waiveConfirm")}
             </button>
           </div>
         </form>
@@ -1645,23 +1642,27 @@ export default function BillingPage() {
       <Modal
         open={Boolean(reverseTarget)}
         onClose={() => setReverseTarget(null)}
-        title="Reverse Verified Payment"
+        title={t("billing.reverseTitle")}
         subtitle={
           reverseTarget
-            ? `Flat ${reverseTarget.flatNo} — ₹${(reverseTarget.amountPaise / 100).toLocaleString("en-IN")} (${reverseTarget.receiptNo || "Verified"})`
+            ? t("billing.reverseSub", {
+                amount: formatNumber(reverseTarget.amountPaise / 100, useLangStore.getState().lang),
+                flat: reverseTarget.flatNo,
+                utr: reverseTarget.utr || "—",
+              })
             : ""
         }
         maxWidth="max-w-md"
       >
         <form onSubmit={handleConfirmReverse} className="space-y-4">
           <div>
-            <label className={labelCls}>Reason for Reversal (required)</label>
+            <label className={labelCls}>{t("billing.reverseReasonPlaceholder")}</label>
             <input
               required
               autoFocus
               value={reverseReason}
               onChange={(e) => setReverseReason(e.target.value)}
-              placeholder="e.g. Wrong flat / TEST entry cleanup / Cheque bounced"
+              placeholder={t("billing.reverseReasonPlaceholder")}
               className={inputCls}
             />
           </div>
@@ -1671,29 +1672,29 @@ export default function BillingPage() {
               onClick={() => setReverseTarget(null)}
               className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
             >
-              Cancel
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700"
             >
-              Confirm Reversal
+              {t("billing.reverseConfirm")}
             </button>
           </div>
         </form>
       </Modal>
       {showPaidReport && (
         <PaidReportModal
-          societyName={society?.name || "Housing Society"}
-          periodLabel={billPeriodFilter === "all" ? "All Months" : billPeriodFilter}
+          societyName={society?.name || t("nav.societyPortal")}
+          periodLabel={billPeriodFilter === "all" ? t("billing.allMonths") : billPeriodFilter}
           filterLabel={
             billStatusFilter === "all"
-              ? "All Bills"
+              ? t("common.all")
               : billStatusFilter === "unpaid"
-                ? "Unpaid"
+                ? t("billing.unpaid")
                 : billStatusFilter === "paid"
-                  ? "Paid"
-                  : "Part Paid"
+                  ? t("status.paid")
+                  : t("status.part_paid")
           }
           rows={filteredBills}
           onClose={() => setShowPaidReport(false)}

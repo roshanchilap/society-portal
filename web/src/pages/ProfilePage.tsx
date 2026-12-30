@@ -66,9 +66,9 @@ export default function ProfilePage() {
     try {
       await subscribeToPush();
       setPushState((s) => ({ ...s, subscribed: true }));
-      toast.success("Lock-screen push alerts enabled");
+      toast.success(t("common.pushEnabled"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to enable push");
+      toast.error(err instanceof Error ? err.message : t("common.pushFailed"));
     } finally {
       setPushBusy(false);
     }
@@ -79,9 +79,9 @@ export default function ProfilePage() {
     try {
       await unsubscribeFromPush();
       setPushState((s) => ({ ...s, subscribed: false }));
-      toast.success("Push alerts disabled on this device");
+      toast.success(t("profile.toastSaved"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to disable push");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     } finally {
       setPushBusy(false);
     }
@@ -93,23 +93,23 @@ export default function ProfilePage() {
       const res = await sendTestPush();
       toast.success(
         res.sent > 0
-          ? `Test notification sent to ${res.sent} device(s)`
-          : "No active push subscriptions found",
+          ? `${t("common.notifications")}: ${res.sent}`
+          : t("common.allCaughtUp"),
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to send test push");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     } finally {
       setPushBusy(false);
     }
   }
 
   async function handleAvatarConfirm(croppedFile: File) {
-    setUploadStatus("Compressing & uploading...");
+    setUploadStatus(t("common.uploading"));
     try {
       const res = await uploadCompressedImage(croppedFile, "avatars");
       setAvatarKey(res.key);
       setUploadStatus(
-        `Uploaded (${Math.round(res.originalBytes / 1024)} KB → ${Math.round(res.compressedBytes / 1024)} KB)`,
+        `${Math.round(res.originalBytes / 1024)} KB → ${Math.round(res.compressedBytes / 1024)} KB`,
       );
       const updated = await apiRequest<{
         user: { id: string; name: string; mobile: string; avatarKey?: string | null };
@@ -119,10 +119,10 @@ export default function ProfilePage() {
       });
       updateUser(updated.user);
       setPendingAvatarFile(null);
-      toast.success("Profile picture updated");
+      toast.success(t("profile.toastPhotoUpdated"));
     } catch (err) {
-      setUploadStatus(err instanceof Error ? err.message : "Upload failed");
-      toast.error("Failed to upload profile picture");
+      setUploadStatus(err instanceof Error ? err.message : t("error.API_ERROR"));
+      toast.error(t("error.API_ERROR"));
     }
   }
 
@@ -130,7 +130,7 @@ export default function ProfilePage() {
     e.preventDefault();
     const normalized = normalizeIndianMobile(mobile);
     if (!normalized) {
-      toast.error(INVALID_MOBILE_MSG);
+      toast.error(t("login.invalidMobile"));
       return;
     }
     setSaving(true);
@@ -144,9 +144,9 @@ export default function ProfilePage() {
       });
       updateUser(res.user);
       setMobile(res.user.mobile);
-      toast.success("Profile updated");
+      toast.success(t("profile.toastSaved"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update profile");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     } finally {
       setSaving(false);
     }
@@ -171,9 +171,9 @@ export default function ProfilePage() {
       updateUser(res.user);
       setCurrentPassword("");
       setNewPassword("");
-      toast.success("Password updated");
+      toast.success(t("profile.toastPasswordChanged"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update password");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     } finally {
       setSavingPass(false);
     }

@@ -1,32 +1,30 @@
 import { Calendar, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { getLocale } from "../lib/format";
+import { useLangStore, useT } from "../store/langStore";
 
-const MONTHS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-] as const;
+function monthShortName(monthIndex: number, lang: "en" | "mr"): string {
+  return new Date(Date.UTC(2025, monthIndex, 1)).toLocaleDateString(getLocale(lang), {
+    month: "short",
+    timeZone: "UTC",
+  });
+}
 
 export default function MonthPicker({
   value,
   onChange,
   allowClear = false,
-  placeholder = "Select month",
+  placeholder,
 }: {
   value: string;
   onChange: (ym: string) => void;
   allowClear?: boolean;
   placeholder?: string;
 }) {
+  const lang = useLangStore((s) => s.lang);
+  const t = useT();
+  const resolvedPlaceholder = placeholder || t("billing.allMonths");
+  const months = Array.from({ length: 12 }, (_, i) => monthShortName(i, lang));
   const currentYear = new Date(Date.now() + 330 * 60 * 1000).getUTCFullYear();
   const parsedYear = value && /^\d{4}-\d{2}$/.test(value) ? Number(value.slice(0, 4)) : currentYear;
   const parsedMonth = value && /^\d{4}-\d{2}$/.test(value) ? Number(value.slice(5, 7)) : 0;
@@ -52,8 +50,8 @@ export default function MonthPicker({
 
   const displayLabel =
     parsedMonth >= 1 && parsedMonth <= 12
-      ? `${MONTHS[parsedMonth - 1]} ${parsedYear}`
-      : placeholder;
+      ? `${months[parsedMonth - 1]} ${parsedYear}`
+      : resolvedPlaceholder;
 
   const thisMonthYm = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 7);
 
@@ -106,7 +104,7 @@ export default function MonthPicker({
           </div>
 
           <div className="grid grid-cols-3 gap-1.5">
-            {MONTHS.map((label, idx) => {
+            {months.map((label, idx) => {
               const ym = `${viewYear}-${String(idx + 1).padStart(2, "0")}`;
               const isSelected = ym === value;
               const isCurrent = ym === thisMonthYm;
@@ -141,14 +139,14 @@ export default function MonthPicker({
               }}
               className="text-[11px] font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
             >
-              This Month
+              {t("common.thisMonth")}
             </button>
             <button
               type="button"
               onClick={() => setOpen(false)}
               className="text-[11px] font-medium text-slate-500 hover:text-slate-700 dark:text-slate-400"
             >
-              Close
+              {t("common.close")}
             </button>
           </div>
         </div>

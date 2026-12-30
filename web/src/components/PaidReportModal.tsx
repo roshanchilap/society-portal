@@ -1,6 +1,8 @@
 import { Printer, X } from "lucide-react";
 import { createPortal } from "react-dom";
+import { formatCurrency, formatDate, formatNumber } from "../lib/format";
 import { useScrollLock } from "../lib/useScrollLock";
+import { translateStatus, useLangStore, useT } from "../store/langStore";
 
 export interface PaidReportRow {
   flatNo: string;
@@ -27,6 +29,8 @@ export default function PaidReportModal({
   onClose: () => void;
 }) {
   useScrollLock(true);
+  const lang = useLangStore((s) => s.lang);
+  const t = useT();
   const totalBilledPaise = rows.reduce((s, r) => s + r.totalPaise + r.arrearsPaise + r.interestPaise, 0);
   const totalCollectedPaise = rows.reduce((s, r) => s + r.paidPaise, 0);
   const totalPendingPaise = rows.reduce(
@@ -39,7 +43,7 @@ export default function PaidReportModal({
       <div className="mx-auto max-w-3xl rounded-2xl bg-white p-6 shadow-2xl print:max-w-none print:rounded-none print:p-0 print:shadow-none">
         <div className="no-print mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
           <span className="text-sm font-semibold text-slate-700">
-            Maintenance Bills Report — {filterLabel} ({periodLabel})
+            {t("billing.title")} — {filterLabel} ({periodLabel})
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -47,10 +51,11 @@ export default function PaidReportModal({
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
             >
               <Printer className="h-3.5 w-3.5" />
-              Print / Save PDF
+              {t("common.print")}
             </button>
             <button
               onClick={onClose}
+              aria-label={t("common.close")}
               className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
               <X className="h-4 w-4" />
@@ -62,29 +67,28 @@ export default function PaidReportModal({
           <div className="border-b border-slate-300 pb-3 text-center">
             <h2 className="text-lg font-bold uppercase">{societyName}</h2>
             <p className="text-xs text-slate-600">
-              Maintenance Bills Report ({filterLabel}) — {periodLabel} · Generated{" "}
-              {new Date().toLocaleDateString("en-IN")}
+              {t("billing.title")} ({filterLabel}) — {periodLabel} · {formatDate(new Date(), lang)}
             </p>
           </div>
 
           <div className="mt-4 flex flex-wrap justify-between gap-2 text-xs font-semibold">
-            <span>Flats: {rows.length}</span>
-            <span>Total Billed: ₹{(totalBilledPaise / 100).toLocaleString("en-IN")}</span>
-            <span>Collected: ₹{(totalCollectedPaise / 100).toLocaleString("en-IN")}</span>
-            <span>Pending: ₹{(totalPendingPaise / 100).toLocaleString("en-IN")}</span>
+            <span>{t("common.flat")}: {formatNumber(rows.length, lang)}</span>
+            <span>{t("billing.totalBilled")}: {formatCurrency(totalBilledPaise, lang)}</span>
+            <span>{t("billing.collected")}: {formatCurrency(totalCollectedPaise, lang)}</span>
+            <span>{t("billing.pending")}: {formatCurrency(totalPendingPaise, lang)}</span>
           </div>
 
           <table className="mt-3 w-full border-collapse border border-slate-300 text-xs">
             <thead>
               <tr className="bg-slate-100">
-                <th className="border border-slate-300 px-2.5 py-1.5 text-left">Flat</th>
-                <th className="border border-slate-300 px-2.5 py-1.5 text-left">Month</th>
+                <th className="border border-slate-300 px-2.5 py-1.5 text-left">{t("common.flat")}</th>
+                <th className="border border-slate-300 px-2.5 py-1.5 text-left">{t("receipt.period")}</th>
                 <th className="border border-slate-300 px-2.5 py-1.5 text-left">Bill No</th>
-                <th className="border border-slate-300 px-2.5 py-1.5 text-right">Base (₹)</th>
-                <th className="border border-slate-300 px-2.5 py-1.5 text-right">Arrears/Pen.</th>
-                <th className="border border-slate-300 px-2.5 py-1.5 text-right">Paid (₹)</th>
-                <th className="border border-slate-300 px-2.5 py-1.5 text-right">Balance (₹)</th>
-                <th className="border border-slate-300 px-2.5 py-1.5 text-center">Status</th>
+                <th className="border border-slate-300 px-2.5 py-1.5 text-right">{t("billing.base")} (₹)</th>
+                <th className="border border-slate-300 px-2.5 py-1.5 text-right">{t("billing.arrears")} / {t("billing.penalty")}</th>
+                <th className="border border-slate-300 px-2.5 py-1.5 text-right">{t("billing.paidAmount")} (₹)</th>
+                <th className="border border-slate-300 px-2.5 py-1.5 text-right">{t("billing.balanceDue")} (₹)</th>
+                <th className="border border-slate-300 px-2.5 py-1.5 text-center">{t("common.status")}</th>
               </tr>
             </thead>
             <tbody>
@@ -98,19 +102,19 @@ export default function PaidReportModal({
                   <td className="border border-slate-300 px-2.5 py-1.5">{r.period}</td>
                   <td className="border border-slate-300 px-2.5 py-1.5">{r.billNo}</td>
                   <td className="border border-slate-300 px-2.5 py-1.5 text-right">
-                    {(r.totalPaise / 100).toLocaleString("en-IN")}
+                    {formatNumber(r.totalPaise / 100, lang)}
                   </td>
                   <td className="border border-slate-300 px-2.5 py-1.5 text-right">
-                    {((r.arrearsPaise + r.interestPaise) / 100).toLocaleString("en-IN")}
+                    {formatNumber((r.arrearsPaise + r.interestPaise) / 100, lang)}
                   </td>
                   <td className="border border-slate-300 px-2.5 py-1.5 text-right font-semibold">
-                    {(r.paidPaise / 100).toLocaleString("en-IN")}
+                    {formatNumber(r.paidPaise / 100, lang)}
                   </td>
                   <td className="border border-slate-300 px-2.5 py-1.5 text-right font-semibold">
-                    {(due / 100).toLocaleString("en-IN")}
+                    {formatNumber(due / 100, lang)}
                   </td>
                   <td className="border border-slate-300 px-2.5 py-1.5 text-center capitalize">
-                    {r.status.replace("_", " ")}
+                    {translateStatus(r.status, lang)}
                   </td>
                 </tr>
                 );

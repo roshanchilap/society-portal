@@ -1,3 +1,6 @@
+import { translate, useLangStore } from "../store/langStore";
+import type { TranslationKey } from "../i18n/translations";
+
 const BASE_URL = import.meta.env.VITE_API_URL || "/api";
 
 export class ApiError extends Error {
@@ -11,16 +14,47 @@ export class ApiError extends Error {
   }
 }
 
+const ERROR_CODE_KEY_MAP: Record<string, TranslationKey> = {
+  BAD_REQUEST: "error.BAD_REQUEST",
+  CONFIG_ERROR: "error.CONFIG_ERROR",
+  CONFLICT: "error.CONFLICT",
+  FORBIDDEN: "error.FORBIDDEN",
+  INTERNAL_ERROR: "error.INTERNAL_ERROR",
+  MONTH_CLOSED: "error.MONTH_CLOSED",
+  NOT_FOUND: "error.NOT_FOUND",
+  PASSWORD_CHANGE_REQUIRED: "error.PASSWORD_CHANGE_REQUIRED",
+  PAYLOAD_TOO_LARGE: "error.PAYLOAD_TOO_LARGE",
+  PLAN_LIMIT_REACHED: "error.PLAN_LIMIT_REACHED",
+  TOO_MANY_REQUESTS: "error.TOO_MANY_REQUESTS",
+  TOTP_REQUIRED: "error.TOTP_REQUIRED",
+  UNAUTHORIZED: "error.UNAUTHORIZED",
+  NETWORK_ERROR: "error.NETWORK_ERROR",
+  API_ERROR: "error.API_ERROR",
+};
+
 function defaultStatusMessage(status: number): string {
-  if (status === 401) return "Session expired or invalid credentials.";
-  if (status === 403) return "You do not have permission to perform this action.";
-  if (status === 404) return "Requested record or route was not found.";
-  if (status === 405) {
-    return "API request method not allowed (405). Check that VITE_API_URL points to your Worker API.";
+  const lang = useLangStore.getState().lang;
+  if (status === 401) return translate(lang, "error.UNAUTHORIZED");
+  if (status === 403) return translate(lang, "error.FORBIDDEN");
+  if (status === 404) return translate(lang, "error.NOT_FOUND");
+  if (status === 405) return translate(lang, "error.METHOD_NOT_ALLOWED");
+  if (status === 413) return translate(lang, "error.PAYLOAD_TOO_LARGE");
+  if (status === 429) return translate(lang, "error.TOO_MANY_REQUESTS");
+  if (status >= 500) return translate(lang, "error.SERVER", { status });
+  return translate(lang, "error.REQUEST_FAILED", { status });
+}
+
+function resolveErrorMessage(status: number, code: string, serverMessage?: string): string {
+  const lang = useLangStore.getState().lang;
+  if (lang === "mr") {
+    const lower = (serverMessage || "").toLowerCase();
+    if (lower.includes("utr")) return translate(lang, "error.DUPLICATE_UTR");
+    if (lower.includes("current password")) return translate(lang, "error.WRONG_CURRENT_PASSWORD");
+    const mappedKey = ERROR_CODE_KEY_MAP[code];
+    if (mappedKey) return translate(lang, mappedKey);
+    return defaultStatusMessage(status);
   }
-  if (status === 413) return "File is too large to upload.";
-  if (status >= 500) return `Server error (${status}). Please try again in a moment.`;
-  return `Request failed (${status}).`;
+  return serverMessage || defaultStatusMessage(status);
 }
 
 export async function apiRequest<T>(
@@ -40,7 +74,8 @@ export async function apiRequest<T>(
   try {
     res = await fetch(`${BASE_URL}${path}`, { ...options, headers });
   } catch {
-    throw new ApiError(0, "NETWORK_ERROR", "Network error — please check your internet connection.");
+    const lang = useLangStore.getState().lang;
+    throw new ApiError(0, "NETWORK_ERROR", translate(lang, "error.NETWORK_ERROR"));
   }
 
   const data = (await res.json().catch(() => ({}))) as {
@@ -62,10 +97,11 @@ export async function apiRequest<T>(
         window.location.replace("/login");
       }
     }
+    const code = data.error || "API_ERROR";
     throw new ApiError(
       res.status,
-      data.error || "API_ERROR",
-      data.message || defaultStatusMessage(res.status),
+      code,
+      resolveErrorMessage(res.status, code, data.message),
     );
   }
 

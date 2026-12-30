@@ -1,7 +1,9 @@
 import { Printer, X } from "lucide-react";
 import { createPortal } from "react-dom";
-import { amountToWords } from "../lib/numberToWords";
+import { getLocale } from "../lib/format";
+import { amountToWords, amountToWordsMr } from "../lib/numberToWords";
 import { useScrollLock } from "../lib/useScrollLock";
+import { useLangStore, useT } from "../store/langStore";
 
 export interface ReceiptData {
   receiptNo: string;
@@ -52,16 +54,18 @@ export default function ReceiptModal({
   onClose: () => void;
 }) {
   useScrollLock(true);
+  const lang = useLangStore((s) => s.lang);
+  const t = useT();
   const rupees = Math.floor(receipt.amountPaise / 100);
   const paise = String(receipt.amountPaise % 100).padStart(2, "0");
-  const amountWords = amountToWords(rupees);
+  const amountWords = lang === "mr" ? `${amountToWordsMr(rupees)} (${amountToWords(rupees)})` : amountToWords(rupees);
 
   const monthLabel = receipt.period
-    ? new Date(`${receipt.period}-01`).toLocaleString("en-IN", {
+    ? new Date(`${receipt.period}-01`).toLocaleString(getLocale(lang), {
         month: "long",
         year: "numeric",
       })
-    : new Date(receipt.date).toLocaleString("en-IN", { month: "long", year: "numeric" });
+    : new Date(receipt.date).toLocaleString(getLocale(lang), { month: "long", year: "numeric" });
 
   return createPortal(
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-4 print:static print:overflow-visible print:bg-white print:p-[12mm]">
@@ -69,7 +73,7 @@ export default function ReceiptModal({
         {/* Modal toolbar (hidden on print) */}
         <div className="no-print mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
           <span className="text-sm font-semibold text-slate-700">
-            Maintenance Receipt — {receipt.receiptNo}
+            {t("billing.receipt")} — {receipt.receiptNo}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -77,7 +81,7 @@ export default function ReceiptModal({
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
             >
               <Printer className="h-3.5 w-3.5" />
-              Print / Save PDF
+              {t("common.print")}
             </button>
             <button
               onClick={onClose}

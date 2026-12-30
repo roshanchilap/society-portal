@@ -21,9 +21,10 @@ import Modal from "../components/Modal";
 import { Pagination, type PaginationMeta } from "../components/Pagination";
 import ProtectedImage from "../components/ProtectedImage";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatCard, StatusBadge } from "../components/ui";
+import { formatDate, formatDateTime } from "../lib/format";
 import { useScrollLock } from "../lib/useScrollLock";
 import { COMMITTEE_ROLES, useAuthStore } from "../store/authStore";
-import { useT } from "../store/langStore";
+import { translateCategory, useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 
 interface Complaint {
@@ -63,6 +64,7 @@ interface FlatOption {
 
 export default function ComplaintsPage() {
   const { user, role } = useAuthStore();
+  const lang = useLangStore((s) => s.lang);
   const t = useT();
   const isCommittee = role ? COMMITTEE_ROLES.includes(role) : false;
 
@@ -202,7 +204,7 @@ export default function ComplaintsPage() {
             ...(isCommittee ? { flatId: selectedFlatId || null } : {}),
           }),
         });
-        toast.success("Complaint updated");
+        toast.success(t("complaints.toastUpdated"));
         setEditingComplaint(null);
         setShowNew(false);
         await loadComplaints();
@@ -219,7 +221,7 @@ export default function ComplaintsPage() {
           ...(isCommittee ? { flatId: selectedFlatId || null } : {}),
         }),
       });
-      toast.success("Complaint submitted");
+      toast.success(t("complaints.toastCreated"));
       setTitle("");
       setDescription("");
       setSelectedFlatId("");
@@ -232,7 +234,7 @@ export default function ComplaintsPage() {
         setSelectedId(res.complaint.id);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save complaint");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -261,7 +263,7 @@ export default function ComplaintsPage() {
     } catch (err) {
       setUpdates((prev) => prev.filter((u) => u.id !== optimistic.id));
       setNote(trimmed);
-      toast.error(err instanceof Error ? err.message : "Failed to send message");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     } finally {
       setSending(false);
     }
@@ -271,13 +273,12 @@ export default function ComplaintsPage() {
     if (!deleteTarget) return;
     try {
       await apiRequest(`/complaints/${deleteTarget.id}`, { method: "DELETE" });
-      setComplaints((prev) => prev.filter((c) => c.id !== deleteTarget.id));
-      toast.success("Complaint deleted");
       if (selectedId === deleteTarget.id) setSelectedId(null);
+      toast.success(t("complaints.toastDeleted"));
       setDeleteTarget(null);
       await loadComplaints(page);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete complaint");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -288,10 +289,10 @@ export default function ComplaintsPage() {
         method: "POST",
         body: JSON.stringify({ status: statusVal }),
       });
-      toast.success(`Marked as ${statusVal.replace(/_/g, " ")}`);
+      toast.success(t("complaints.toastUpdated"));
       await Promise.all([loadUpdates(selectedId), loadComplaints()]);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update status");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -397,10 +398,7 @@ export default function ComplaintsPage() {
                     </span>
                   </div>
                   <span className="text-[11px] text-slate-400">
-                    {new Date(c.updatedAt || c.createdAt).toLocaleDateString("en-IN", {
-                      day: "numeric",
-                      month: "short",
-                    })}
+                    {formatDate(c.updatedAt || c.createdAt, lang)}
                   </span>
                 </div>
 
@@ -472,13 +470,13 @@ export default function ComplaintsPage() {
               onChange={(e) => setCategory(e.target.value)}
               className={inputCls}
             >
-              <option value="general">General</option>
-              <option value="plumbing">Plumbing / Water</option>
-              <option value="electrical">Electrical</option>
-              <option value="lift">Lift / Common Area</option>
-              <option value="security">Security / Parking</option>
-              <option value="housekeeping">Housekeeping / Cleanliness</option>
-              <option value="other">Other</option>
+              <option value="general">{translateCategory("general", lang)}</option>
+              <option value="plumbing">{translateCategory("plumbing", lang)}</option>
+              <option value="electrical">{translateCategory("electrical", lang)}</option>
+              <option value="lift">{translateCategory("lift", lang)}</option>
+              <option value="security">{translateCategory("security", lang)}</option>
+              <option value="housekeeping">{translateCategory("cleaning", lang)}</option>
+              <option value="other">{translateCategory("other", lang)}</option>
             </select>
           </div>
           <div>
@@ -649,7 +647,7 @@ export default function ComplaintsPage() {
                                 isMine ? "text-indigo-100/90" : "text-slate-400"
                               }`}
                             >
-                              {new Date(u.createdAt).toLocaleTimeString("en-IN", {
+                              {formatDateTime(u.createdAt, lang, {
                                 hour: "2-digit",
                                 minute: "2-digit",
                               })}

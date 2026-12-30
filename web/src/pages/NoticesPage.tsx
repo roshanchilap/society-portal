@@ -7,8 +7,9 @@ import Modal from "../components/Modal";
 import { Pagination, type PaginationMeta } from "../components/Pagination";
 import ProtectedImage from "../components/ProtectedImage";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatusBadge } from "../components/ui";
+import { formatDate } from "../lib/format";
 import { COMMITTEE_ROLES, useAuthStore } from "../store/authStore";
-import { useT } from "../store/langStore";
+import { translateCategory, useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 
 interface Notice {
@@ -43,6 +44,7 @@ export default function NoticesPage() {
   const [loading, setLoading] = useState(true);
 
   const [notices, setNotices] = useState<Notice[]>([]);
+  const lang = useLangStore((s) => s.lang);
   const [filter, setFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [showForm, setShowForm] = useState(false);
@@ -133,7 +135,7 @@ export default function NoticesPage() {
             expiresAt: expiresAt || null,
           }),
         });
-        toast.success("Notice updated");
+        toast.success(t("notices.toastUpdated"));
       } else {
         await apiRequest("/notices", {
           method: "POST",
@@ -145,7 +147,7 @@ export default function NoticesPage() {
             expiresAt: expiresAt || null,
           }),
         });
-        toast.success("Notice published");
+        toast.success(t("notices.toastPublished"));
       }
       setEditingNotice(null);
       setTitle("");
@@ -155,12 +157,12 @@ export default function NoticesPage() {
       setShowForm(false);
       await loadNotices();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save notice");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
   function shareNoticeWhatsApp(n: Notice) {
-    const text = `*${society?.name || "Society Notice"} — ${n.title}*\n\n${n.body}`;
+    const text = `*${society?.name || t("nav.societyPortal")} — ${n.title}*\n\n${n.body}`;
     window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
   }
 
@@ -170,7 +172,7 @@ export default function NoticesPage() {
       const data = await apiRequest<NoticeReaders>(`/notices/${n.id}/readers`);
       setReadersModal({ title: n.title, data });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to load readers");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -179,11 +181,11 @@ export default function NoticesPage() {
     try {
       await apiRequest(`/notices/${deleteTarget.id}`, { method: "DELETE" });
       setNotices((prev) => prev.filter((item) => item.id !== deleteTarget.id));
-      toast.success("Notice deleted");
+      toast.success(t("notices.toastDeleted"));
       setDeleteTarget(null);
       await loadNotices(page);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete notice");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -255,9 +257,9 @@ export default function NoticesPage() {
                 }}
                 className={inputCls}
               >
-                <option value="general">General</option>
-                <option value="meeting">Meeting</option>
-                <option value="urgent">Urgent</option>
+                <option value="general">{translateCategory("general", lang)}</option>
+                <option value="meeting">{translateCategory("meeting", lang)}</option>
+                <option value="urgent">{translateCategory("urgent", lang)}</option>
               </select>
             </div>
           </div>
@@ -426,10 +428,7 @@ export default function NoticesPage() {
                     {n.authorName}
                   </span>{" "}
                   ·{" "}
-                  {new Date(n.publishedAt).toLocaleDateString("en-IN", {
-                    day: "numeric",
-                    month: "short",
-                  })}
+                  {formatDate(n.publishedAt, lang)}
                 </span>
                 {canViewReaders && typeof n.readCount === "number" ? (
                   <button
@@ -459,14 +458,14 @@ export default function NoticesPage() {
       <Modal
         open={Boolean(readersModal)}
         onClose={() => setReadersModal(null)}
-        title={readersModal ? `Read Status — ${readersModal.title}` : "Read Status"}
+        title={readersModal ? t("notices.readStatusTitle", { title: readersModal.title }) : t("notices.viewReaders")}
         maxWidth="max-w-md"
       >
         {readersModal && (
           <div className="grid max-h-80 gap-4 overflow-y-auto text-xs sm:grid-cols-2">
               <div>
                 <p className="font-semibold text-emerald-700 dark:text-emerald-400">
-                  Seen ({readersModal.data.seen.length})
+                  {t("notices.seenList", { count: readersModal.data.seen.length })}
                 </p>
                 <ul className="mt-2 space-y-1.5">
                   {readersModal.data.seen.map((u) => (
@@ -479,7 +478,7 @@ export default function NoticesPage() {
               </div>
               <div>
                 <p className="font-semibold text-rose-600 dark:text-rose-400">
-                  Not Seen ({readersModal.data.unseen.length})
+                  {t("notices.notSeenList", { count: readersModal.data.unseen.length })}
                 </p>
                 <ul className="mt-2 space-y-1.5">
                   {readersModal.data.unseen.map((u) => (

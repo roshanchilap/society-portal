@@ -24,7 +24,7 @@ import { apiRequest } from "../api/client";
 import { getPushStatus, subscribeToPush } from "../lib/pushNotifications";
 import { useScrollLock } from "../lib/useScrollLock";
 import { COMMITTEE_ROLES, useAuthStore } from "../store/authStore";
-import { useLangStore, useT } from "../store/langStore";
+import { translateRole, useLangStore, useT } from "../store/langStore";
 import { useThemeStore } from "../store/themeStore";
 import { toast } from "../store/toastStore";
 import ProtectedImage from "./ProtectedImage";
@@ -100,9 +100,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     try {
       await subscribeToPush();
       setCanEnablePush(false);
-      toast.success("Lock-screen push alerts enabled!");
+      toast.success(t("common.pushEnabled"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not enable push alerts");
+      toast.error(err instanceof Error ? err.message : t("common.pushFailed"));
     }
   }
 
@@ -153,7 +153,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       await apiRequest("/directory/notifications/mark-read", { method: "POST" });
       toast.success("All notifications marked as read");
     } catch {
-      toast.error("Failed to sync read status");
+      toast.error(t("error.API_ERROR"));
     }
   }
 
@@ -249,7 +249,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <button
           onClick={() => setDrawerOpen(false)}
           className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-white lg:hidden"
-          aria-label="Close navigation"
+          aria-label={t("nav.closeMenu")}
         >
           <X className="h-5 w-5" />
         </button>
@@ -310,16 +310,16 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               <p className="truncate text-sm font-medium text-slate-900 dark:text-white">
                 {user?.name}
               </p>
-              <p className="truncate text-xs capitalize text-slate-500 dark:text-slate-400">
-                {role} · Profile
+              <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                {t("nav.profileLink", { role: role ? translateRole(role, lang) : "" })}
               </p>
             </div>
           </Link>
           <button
             onClick={logout}
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
-            title="Sign out"
-            aria-label="Sign out"
+            title={t("nav.signOut")}
+            aria-label={t("nav.signOut")}
           >
             <LogOut className="h-4 w-4" />
           </button>
@@ -355,16 +355,16 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             <button
               onClick={() => setDrawerOpen(true)}
               className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-              aria-label="Open menu"
+              aria-label={t("nav.openMenu")}
             >
               <Menu className="h-5 w-5" />
             </button>
             <div className="min-w-0">
               <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                {society?.name || "Society Portal"}
+                {society?.name || t("nav.societyPortal")}
               </p>
-              <p className="truncate text-xs capitalize text-slate-500 dark:text-slate-400">
-                {user?.name} · {role}
+              <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                {user?.name} · {role ? translateRole(role, lang) : ""}
               </p>
             </div>
           </div>
@@ -374,7 +374,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               <button
                 onClick={toggleLang}
                 className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                aria-label="Switch language"
+                aria-label={t("nav.switchLang")}
                 title={lang === "en" ? "मराठी मध्ये पहा" : "Switch to English"}
               >
                 {lang === "en" ? "मराठी" : "EN"}
@@ -384,8 +384,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             <button
               onClick={toggleTheme}
               className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-              aria-label="Toggle theme"
-              title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+              aria-label={t("nav.toggleTheme")}
+              title={theme === "dark" ? t("nav.lightMode") : t("nav.darkMode")}
             >
               {theme === "dark" ? (
                 <Sun className="h-5 w-5 text-amber-400" />
@@ -397,7 +397,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             <button
               onClick={() => setNotifOpen((v) => !v)}
               className="relative inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-              aria-label="Notifications"
+              aria-label={t("common.notifications")}
             >
               <Bell className="h-5 w-5" />
               {unreadCount > 0 && (

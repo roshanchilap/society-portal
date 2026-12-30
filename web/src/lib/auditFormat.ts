@@ -1,3 +1,6 @@
+import { getLocale } from "./format";
+import { translateRole, translateStatus, type Lang } from "../store/langStore";
+
 export interface AuditLogEntry {
   id: string;
   action: string;
@@ -10,73 +13,77 @@ export interface AuditLogEntry {
   societyName?: string | null;
 }
 
-const ACTION_LABELS: Record<string, string> = {
-  "payment.submit": "Payment Submitted",
-  "payment.verify": "Payment Verified",
-  "payment.reject": "Payment Rejected",
-  "payment.reverse": "Verified Payment Reversed",
-  "billing.generate": "Monthly Bills Generated",
-  "billing.cron_generate": "Auto Monthly Bills Generated",
-  "billing.settings_update": "Penalty / Billing Settings Updated",
-  "billing.penalty_add": "Late Penalty Added",
-  "billing.penalty_auto": "Auto Late Penalty Applied",
-  "billing.penalty_waive": "Penalty Waived",
-  "billing.adjustment_propose": "Adjustment Proposed",
-  "billing.adjustment_approve": "Adjustment Approved",
-  "billing.adjustment_reject": "Adjustment Rejected",
-  "billing.adjustment_cancel": "Adjustment Cancelled",
-  "month_close.propose": "Month Close Proposed",
-  "month_close.opening_propose": "Opening Balances Proposed",
-  "month_close.approve": "Month Closed & Locked",
-  "month_close.reject": "Month Close Rejected",
-  "month_close.cancel": "Month Close Proposal Cancelled",
-  "month_close.reopen": "Closed Month Reopened",
-  "month_close.recalculate": "Closed Month Snapshot Recalculated",
-  "reconciliation.import": "Bank Statement Imported",
-  "reconciliation.approve": "Bank Match Approved",
-  "reconciliation.ignore": "Bank Transaction Ignored",
-  "reconciliation.rollback": "Bank Import Rolled Back",
-  "expense.propose": "Expense Proposed",
-  "expense.approve": "Expense Approved",
-  "expense.reject": "Expense Rejected",
-  "expense.paid": "Expense Marked Paid",
-  "expense.cancel": "Expense Cancelled",
-  "notice.publish": "Notice Published",
-  "notice.update": "Notice Updated",
-  "notice.delete": "Notice Deleted",
-  "complaint.create": "Complaint Created",
-  "complaint.update": "Complaint Edited",
-  "complaint.status": "Complaint Status Updated",
-  "complaint.reply": "Complaint Reply",
-  "complaint.delete": "Complaint Deleted",
-  "meeting.create": "Meeting Scheduled",
-  "meeting.delete": "Meeting Deleted",
-  "member.add": "Member Added",
-  "member.update": "Member Updated",
-  "member.delete": "Member Removed",
-  "flat.create": "Flat Added",
-  "flat.import": "Flats Bulk Imported",
-  "flat.update": "Flat Updated",
-  "flat.delete": "Flat Deleted",
-  "flat.transfer": "Flat Ownership Transferred",
-  "auth.login": "User Signed In",
-  "auth.password_reset": "Password Reset",
-  "auth.forgot_password_request": "Password Reset Requested",
-  "society.create": "Society Onboarded",
-  "society.suspend": "Society Suspended",
-  "society.activate": "Society Activated",
-  "society.plan_change": "Society Plan Changed",
-  "society.delete": "Society Offboarded / Deleted",
+const ACTION_LABELS: Record<string, { en: string; mr: string }> = {
+  "payment.submit": { en: "Payment Submitted", mr: "पेमेंट सादर केले" },
+  "payment.verify": { en: "Payment Verified", mr: "पेमेंट मंजूर केले" },
+  "payment.reject": { en: "Payment Rejected", mr: "पेमेंट नाकारले" },
+  "payment.reverse": { en: "Verified Payment Reversed", mr: "मंजूर पेमेंट उलटवले" },
+  "billing.generate": { en: "Monthly Bills Generated", mr: "मासिक बिले तयार केली" },
+  "billing.cron_generate": { en: "Auto Monthly Bills Generated", mr: "स्वयंचलित मासिक बिले तयार" },
+  "billing.settings_update": { en: "Penalty / Billing Settings Updated", mr: "दंड / बिलिंग नियम बदलले" },
+  "billing.penalty_add": { en: "Late Penalty Added", mr: "विलंब दंड जोडला" },
+  "billing.penalty_auto": { en: "Auto Late Penalty Applied", mr: "स्वयंचलित विलंब दंड लागू" },
+  "billing.penalty_waive": { en: "Penalty Waived", mr: "दंड माफ केला" },
+  "billing.adjustment_propose": { en: "Adjustment Proposed", mr: "दुरुस्ती प्रस्तावित केली" },
+  "billing.adjustment_approve": { en: "Adjustment Approved", mr: "दुरुस्ती मंजूर केली" },
+  "billing.adjustment_reject": { en: "Adjustment Rejected", mr: "दुरुस्ती नाकारली" },
+  "billing.adjustment_cancel": { en: "Adjustment Cancelled", mr: "दुरुस्ती रद्द केली" },
+  "month_close.propose": { en: "Month Close Proposed", mr: "महिना बंद प्रस्तावित" },
+  "month_close.opening_propose": { en: "Opening Balances Proposed", mr: "प्रारंभिक शिल्लक प्रस्तावित" },
+  "month_close.approve": { en: "Month Closed & Locked", mr: "महिना बंद व लॉक केला" },
+  "month_close.reject": { en: "Month Close Rejected", mr: "महिना बंद नाकारले" },
+  "month_close.cancel": { en: "Month Close Proposal Cancelled", mr: "महिना बंद प्रस्ताव रद्द" },
+  "month_close.reopen": { en: "Closed Month Reopened", mr: "बंद महिना पुन्हा उघडला" },
+  "month_close.recalculate": { en: "Closed Month Snapshot Recalculated", mr: "महिना आकडेवारी पुन्हा मोजली" },
+  "reconciliation.import": { en: "Bank Statement Imported", mr: "बँक स्टेटमेंट आयात केले" },
+  "reconciliation.approve": { en: "Bank Match Approved", mr: "बँक जुळवणी मंजूर" },
+  "reconciliation.ignore": { en: "Bank Transaction Ignored", mr: "बँक व्यवहार दुर्लक्षित केला" },
+  "reconciliation.rollback": { en: "Bank Import Rolled Back", mr: "बँक आयात मागे घेतले" },
+  "expense.propose": { en: "Expense Proposed", mr: "खर्च प्रस्तावित केला" },
+  "expense.approve": { en: "Expense Approved", mr: "खर्च मंजूर केला" },
+  "expense.reject": { en: "Expense Rejected", mr: "खर्च नाकारला" },
+  "expense.paid": { en: "Expense Marked Paid", mr: "खर्च भरला म्हणून नोंदवला" },
+  "expense.cancel": { en: "Expense Cancelled", mr: "खर्च रद्द केला" },
+  "notice.publish": { en: "Notice Published", mr: "सूचना प्रसिद्ध केली" },
+  "notice.update": { en: "Notice Updated", mr: "सूचना बदलली" },
+  "notice.delete": { en: "Notice Deleted", mr: "सूचना हटवली" },
+  "complaint.create": { en: "Complaint Created", mr: "तक्रार नोंदवली" },
+  "complaint.update": { en: "Complaint Edited", mr: "तक्रार सुधारली" },
+  "complaint.status": { en: "Complaint Status Updated", mr: "तक्रारीची स्थिती बदलली" },
+  "complaint.reply": { en: "Complaint Reply", mr: "तक्रारीवर उत्तर" },
+  "complaint.delete": { en: "Complaint Deleted", mr: "तक्रार हटवली" },
+  "meeting.create": { en: "Meeting Scheduled", mr: "सभा नियोजित केली" },
+  "meeting.delete": { en: "Meeting Deleted", mr: "सभा हटवली" },
+  "member.add": { en: "Member Added", mr: "सभासद जोडला" },
+  "member.update": { en: "Member Updated", mr: "सभासद माहिती बदलली" },
+  "member.delete": { en: "Member Removed", mr: "सभासद काढला" },
+  "flat.create": { en: "Flat Added", mr: "फ्लॅट जोडला" },
+  "flat.import": { en: "Flats Bulk Imported", mr: "फ्लॅट्स एकत्र आयात केले" },
+  "flat.update": { en: "Flat Updated", mr: "फ्लॅट माहिती बदलली" },
+  "flat.delete": { en: "Flat Deleted", mr: "फ्लॅट हटवला" },
+  "flat.transfer": { en: "Flat Ownership Transferred", mr: "फ्लॅट मालकी हस्तांतरित" },
+  "auth.login": { en: "User Signed In", mr: "लॉगिन केले" },
+  "auth.password_reset": { en: "Password Reset", mr: "पासवर्ड बदलला" },
+  "auth.forgot_password_request": { en: "Password Reset Requested", mr: "पासवर्ड रीसेट विनंती" },
+  "society.create": { en: "Society Onboarded", mr: "संस्था नोंदणी केली" },
+  "society.suspend": { en: "Society Suspended", mr: "संस्था निलंबित केली" },
+  "society.activate": { en: "Society Activated", mr: "संस्था सक्रिय केली" },
+  "society.plan_change": { en: "Society Plan Changed", mr: "संस्था योजना बदलली" },
+  "society.delete": { en: "Society Offboarded / Deleted", mr: "संस्था हटवली" },
 };
 
-function fmtRupees(paise: unknown): string | null {
+function fmtRupees(paise: unknown, lang: Lang): string | null {
   const n = Number(paise);
   if (!Number.isFinite(n)) return null;
-  return `₹${(n / 100).toLocaleString("en-IN")}`;
+  return `₹${(n / 100).toLocaleString(getLocale(lang))}`;
 }
 
-export function formatAuditLog(log: AuditLogEntry): { title: string; summary: string } {
-  const title = ACTION_LABELS[log.action] || log.action.replace(/[._]/g, " ");
+export function formatAuditLog(
+  log: AuditLogEntry,
+  lang: Lang = "en",
+): { title: string; summary: string } {
+  const mapped = ACTION_LABELS[log.action];
+  const title = mapped ? mapped[lang] : log.action.replace(/[._]/g, " ");
   if (!log.diffJson) {
     return { title, summary: `${log.entity}` };
   }
@@ -84,25 +91,36 @@ export function formatAuditLog(log: AuditLogEntry): { title: string; summary: st
   try {
     const diff = JSON.parse(log.diffJson) as Record<string, unknown>;
     const parts: string[] = [];
-    if (diff.receiptNo) parts.push(`Receipt ${diff.receiptNo}`);
-    if (diff.flatNo) parts.push(`Flat ${diff.flatNo}`);
-    if (diff.period) parts.push(`Period ${diff.period}`);
-    if (diff.generatedCount !== undefined) parts.push(`${diff.generatedCount} bill(s)`);
+    const isMr = lang === "mr";
+    if (diff.receiptNo) parts.push(`${isMr ? "पावती" : "Receipt"} ${diff.receiptNo}`);
+    if (diff.flatNo) parts.push(`${isMr ? "फ्लॅट" : "Flat"} ${diff.flatNo}`);
+    if (diff.period) parts.push(`${isMr ? "महिना" : "Period"} ${diff.period}`);
+    if (diff.generatedCount !== undefined) {
+      parts.push(isMr ? `${diff.generatedCount} बिले` : `${diff.generatedCount} bill(s)`);
+    }
     if (diff.title) parts.push(`"${String(diff.title)}"`);
-    if (diff.status) parts.push(`Status: ${String(diff.status).replace(/_/g, " ")}`);
-    const amt = fmtRupees(diff.amountPaise);
+    if (diff.status) {
+      parts.push(`${isMr ? "स्थिती" : "Status"}: ${translateStatus(String(diff.status), lang)}`);
+    }
+    const amt = fmtRupees(diff.amountPaise, lang);
     if (amt) parts.push(amt);
-    const oldBal = fmtRupees(diff.oldBalancePaise);
-    const newBal = fmtRupees(diff.newBalancePaise);
-    if (oldBal && newBal) parts.push(`Balance: ${oldBal} → ${newBal}`);
+    const oldBal = fmtRupees(diff.oldBalancePaise, lang);
+    const newBal = fmtRupees(diff.newBalancePaise, lang);
+    if (oldBal && newBal) {
+      parts.push(`${isMr ? "शिल्लक" : "Balance"}: ${oldBal} → ${newBal}`);
+    }
     if (diff.utr) parts.push(`UTR ${diff.utr}`);
-    if (diff.fileName) parts.push(`File: ${diff.fileName}`);
-    if (diff.rowsNew !== undefined) parts.push(`${diff.rowsNew} new`);
-    if (diff.rowsDuplicate) parts.push(`${diff.rowsDuplicate} duplicate(s)`);
+    if (diff.fileName) parts.push(`${isMr ? "फाईल" : "File"}: ${diff.fileName}`);
+    if (diff.rowsNew !== undefined) {
+      parts.push(isMr ? `${diff.rowsNew} नवीन` : `${diff.rowsNew} new`);
+    }
+    if (diff.rowsDuplicate) {
+      parts.push(isMr ? `${diff.rowsDuplicate} डुप्लिकेट` : `${diff.rowsDuplicate} duplicate(s)`);
+    }
     if (diff.name) parts.push(String(diff.name));
-    if (diff.role) parts.push(`Role: ${diff.role}`);
-    if (diff.reason) parts.push(`Reason: ${diff.reason}`);
-    if (diff.note) parts.push(`Note: ${diff.note}`);
+    if (diff.role) parts.push(`${isMr ? "पद" : "Role"}: ${translateRole(String(diff.role), lang)}`);
+    if (diff.reason) parts.push(`${isMr ? "कारण" : "Reason"}: ${diff.reason}`);
+    if (diff.note) parts.push(`${isMr ? "नोंद" : "Note"}: ${diff.note}`);
 
     return {
       title,

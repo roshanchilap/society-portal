@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { X } from "lucide-react";
 import { useScrollLock } from "../lib/useScrollLock";
+import { useT } from "../store/langStore";
 
 export default function Modal({
   open,
@@ -17,6 +18,7 @@ export default function Modal({
   children: React.ReactNode;
   maxWidth?: string;
 }) {
+  const t = useT();
   useScrollLock(open);
 
   useEffect(() => {
@@ -52,7 +54,7 @@ export default function Modal({
             type="button"
             onClick={onClose}
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-            aria-label="Close modal"
+            aria-label={t("common.close")}
           >
             <X className="h-5 w-5" />
           </button>

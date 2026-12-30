@@ -17,8 +17,9 @@ import Modal from "../components/Modal";
 import { Pagination, type PaginationMeta } from "../components/Pagination";
 import ProtectedImage from "../components/ProtectedImage";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatCard, StatusBadge } from "../components/ui";
+import { formatCurrency, formatNumber } from "../lib/format";
 import { useAuthStore, type Role } from "../store/authStore";
-import { useT } from "../store/langStore";
+import { translateCategory, useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 
 interface Vendor {
@@ -121,7 +122,7 @@ export default function ExpensesPage() {
           receiptKey,
         }),
       });
-      toast.success("Expense proposed — awaiting another office bearer's approval");
+      toast.success(t("expenses.toastProposed"));
       setTitle("");
       setAmountRupees("");
       setNote("");
@@ -131,7 +132,7 @@ export default function ExpensesPage() {
       setPage(1);
       await loadAll(1);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to propose expense");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -143,14 +144,14 @@ export default function ExpensesPage() {
       });
       toast.success(
         action === "approve"
-          ? "Expense approved"
+          ? t("expenses.toastApproved")
           : action === "reject"
-            ? "Expense rejected"
-            : "Expense marked paid",
+            ? t("expenses.toastRejected")
+            : t("expenses.toastPaid"),
       );
       await loadAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Action failed");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -159,11 +160,11 @@ export default function ExpensesPage() {
     try {
       await apiRequest(`/expenses/${cancelTarget.id}`, { method: "DELETE" });
       setExpenses((prev) => prev.filter((item) => item.id !== cancelTarget.id));
-      toast.success("Expense proposal cancelled");
+      toast.success(t("expenses.toastCancelled"));
       setCancelTarget(null);
       await loadAll(page);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to cancel proposal");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -180,7 +181,7 @@ export default function ExpensesPage() {
           photoKey: vPhotoKey,
         }),
       });
-      toast.success("Vendor added");
+      toast.success(t("expenses.toastVendorAdded"));
       setVName("");
       setVMobile("");
       setVGstin("");
@@ -188,7 +189,7 @@ export default function ExpensesPage() {
       setShowAddVendor(false);
       await loadAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to add vendor");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -275,14 +276,14 @@ export default function ExpensesPage() {
       />
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <StatCard label="Awaiting Approval" value={pendingCount} icon={Clock} tone="amber" />
+        <StatCard label={t("status.proposed")} value={formatNumber(pendingCount, useLangStore.getState().lang)} icon={Clock} tone="amber" />
         <StatCard
-          label="Approved / Paid"
-          value={`₹${(approvedTotalPaise / 100).toLocaleString("en-IN")}`}
+          label={t("status.approved")}
+          value={formatCurrency(approvedTotalPaise, useLangStore.getState().lang)}
           icon={IndianRupee}
           tone="emerald"
         />
-        <StatCard label="Vendors" value={vendors.length} icon={Store} tone="indigo" />
+        <StatCard label={t("expenses.tabVendors")} value={formatNumber(vendors.length, useLangStore.getState().lang)} icon={Store} tone="indigo" />
       </div>
 
       <div className="flex gap-2">
@@ -294,7 +295,7 @@ export default function ExpensesPage() {
               : "bg-white text-slate-600 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-800"
           }`}
         >
-          Expenses ({expenses.length})
+          {t("expenses.tabExpenses")} ({expenses.length})
         </button>
         <button
           onClick={() => setTab("vendors")}
@@ -304,7 +305,7 @@ export default function ExpensesPage() {
               : "bg-white text-slate-600 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-800"
           }`}
         >
-          Vendors ({vendors.length})
+          {t("expenses.tabVendors")} ({vendors.length})
         </button>
       </div>
 
@@ -515,22 +516,22 @@ export default function ExpensesPage() {
                     <div className="min-w-0">
                       <p className="font-bold text-slate-900 dark:text-white">{e.title}</p>
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                        {e.expenseDate} · <span className="capitalize">{e.category}</span>
+                        {e.expenseDate} · <span>{translateCategory(e.category, useLangStore.getState().lang)}</span>
                         {e.vendorName ? ` · ${e.vendorName}` : ""}
                       </p>
                     </div>
                     <span className="shrink-0 rounded-lg bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
-                      ₹{(e.amountPaise / 100).toLocaleString("en-IN")}
+                      {formatCurrency(e.amountPaise, useLangStore.getState().lang)}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <StatusBadge status={e.status} />
                     <span className="text-slate-500 dark:text-slate-400">
-                      Proposed: <strong className="text-slate-700 dark:text-slate-200">{e.proposedByName}</strong>
+                      {t("expenses.proposedBy")}: <strong className="text-slate-700 dark:text-slate-200">{e.proposedByName}</strong>
                     </span>
                     {e.approvedByName && (
                       <span className="text-slate-500 dark:text-slate-400">
-                        · Approver: <strong className="text-slate-700 dark:text-slate-200">{e.approvedByName}</strong>
+                        · {t("expenses.approvedBy")}: <strong className="text-slate-700 dark:text-slate-200">{e.approvedByName}</strong>
                       </span>
                     )}
                   </div>
@@ -593,13 +594,13 @@ export default function ExpensesPage() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
                 <tr>
-                  <th className="px-4 py-3">Expense / Date</th>
-                  <th className="px-4 py-3">Category / Vendor</th>
-                  <th className="px-4 py-3">Proposed By</th>
-                  <th className="px-4 py-3">Reviewed By</th>
-                  <th className="px-4 py-3">Amount</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
+                  <th className="px-4 py-3">{t("expenses.tabExpenses")} / {t("common.date")}</th>
+                  <th className="px-4 py-3">{t("expenses.tabVendors")}</th>
+                  <th className="px-4 py-3">{t("expenses.proposedBy")}</th>
+                  <th className="px-4 py-3">{t("expenses.approvedBy")}</th>
+                  <th className="px-4 py-3">{t("common.amount")}</th>
+                  <th className="px-4 py-3">{t("common.status")}</th>
+                  <th className="px-4 py-3 text-right">{t("common.actions")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -634,7 +635,7 @@ export default function ExpensesPage() {
                         {e.approvedByName || "—"}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 font-bold text-slate-900 dark:text-white">
-                        ₹{(e.amountPaise / 100).toLocaleString("en-IN")}
+                        {formatCurrency(e.amountPaise, useLangStore.getState().lang)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         <StatusBadge status={e.status} />

@@ -165,7 +165,7 @@ export default function FlatsPage() {
             status: flatStatus,
           }),
         });
-        toast.success(`Flat ${flatNo} updated`);
+        toast.success(t("flats.toastUpdated"));
       } else {
         await apiRequest("/flats", {
           method: "POST",
@@ -176,14 +176,14 @@ export default function FlatsPage() {
             areaSqft: Number(areaSqft),
           }),
         });
-        toast.success("Flat added");
+        toast.success(t("flats.toastAdded"));
       }
       setEditingFlat(null);
       setFlatNo("");
       setShowAdd(false);
       await loadFlats();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to save flat";
+      const msg = err instanceof Error ? err.message : t("error.API_ERROR");
       setError(msg);
       toast.error(msg);
     }
@@ -194,11 +194,11 @@ export default function FlatsPage() {
     try {
       await apiRequest(`/flats/${deleteFlatTarget.id}`, { method: "DELETE" });
       setFlats((prev) => prev.filter((f) => f.id !== deleteFlatTarget.id));
-      toast.success(`Flat ${deleteFlatTarget.flatNo} deleted`);
+      toast.success(t("flats.toastDeleted"));
       setDeleteFlatTarget(null);
       await loadFlats();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete flat");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -207,7 +207,7 @@ export default function FlatsPage() {
     if (!activeFlat) return;
     const normalized = normalizeIndianMobile(mMobile);
     if (!normalized) {
-      toast.error(INVALID_MOBILE_MSG);
+      toast.error(t("login.invalidMobile"));
       return;
     }
     const res = await apiRequest<{ tempPassword?: string | null }>(`/flats/${activeFlat.id}/assign`, {
@@ -221,8 +221,8 @@ export default function FlatsPage() {
     });
     toast.success(
       res.tempPassword
-        ? `Resident assigned — Temp password: ${res.tempPassword}`
-        : "Resident assigned",
+        ? `${t("flats.toastAssigned")} (${res.tempPassword})`
+        : t("flats.toastAssigned"),
     );
     setMName("");
     setMMobile("");
@@ -236,7 +236,7 @@ export default function FlatsPage() {
       method: "PATCH",
       body: JSON.stringify({ remove: true }),
     });
-    toast.success("Resident moved out");
+    toast.success(t("flats.toastMovedOut"));
     setMoveOutTarget(null);
     await openMembers(activeFlat);
   }
@@ -263,9 +263,9 @@ export default function FlatsPage() {
       );
       if (res.mode === "invite" && res.code) {
         setInviteInfo({ flat: activeFlat.flatNo, code: res.code, role: "owner" });
-        toast.success("Old owner revoked & buyer invite generated");
+        toast.success(t("flats.toastTransferInvite"));
       } else {
-        toast.success(`Ownership transferred for Flat ${activeFlat.flatNo}`);
+        toast.success(t("flats.toastTransferred", { flat: activeFlat.flatNo }));
       }
       setTName("");
       setTMobile("");
@@ -395,7 +395,7 @@ export default function FlatsPage() {
     if (!inviteInfo) return;
     navigator.clipboard.writeText(inviteInfo.code);
     setCopied(true);
-    toast.success("Invite code copied");
+    toast.success(t("flats.toastInviteCopied"));
     setTimeout(() => setCopied(false), 2000);
   }
 
@@ -409,7 +409,7 @@ export default function FlatsPage() {
     <div className="space-y-6">
       <PageHeader
         title={t("flats.title")}
-        subtitle={loading ? "Loading flats..." : `${flats.length} flat(s) registered in your society`}
+        subtitle={loading ? t("common.loading") : t("flats.subtitle")}
         action={
           canManageFlats && (
             <div className="flex flex-wrap gap-2">
@@ -741,8 +741,8 @@ export default function FlatsPage() {
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={Building2}
-          title="No flats found"
-          description="Add your society's flats or adjust your search filter."
+          title={t("flats.emptyTitle")}
+          description={t("flats.emptyDesc")}
         />
       ) : (
         <>
@@ -770,14 +770,14 @@ export default function FlatsPage() {
                       className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                     >
                       <UserCheck className="h-3.5 w-3.5" />
-                      Residents
+                      {t("flats.residents")}
                     </button>
                     <button
                       onClick={() => handleInvite(f.id, f.flatNo)}
                       className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300"
                     >
                       <UserPlus className="h-3.5 w-3.5" />
-                      Invite
+                      {t("flats.invite")}
                     </button>
                     <button
                       onClick={() => openEditFlat(f)}
@@ -1134,18 +1134,22 @@ export default function FlatsPage() {
 
       <ConfirmModal
         open={Boolean(deleteFlatTarget)}
-        title="Delete Flat?"
-        description={`Delete Flat ${deleteFlatTarget?.flatNo}? Flats with existing bills, payments, or residents cannot be deleted.`}
-        confirmLabel="Delete Flat"
+        title={t("flats.deleteTitle")}
+        description={t("flats.deleteDesc", { flat: deleteFlatTarget?.flatNo || "" })}
+        confirmLabel={t("common.delete")}
         onConfirm={confirmDeleteFlat}
         onCancel={() => setDeleteFlatTarget(null)}
       />
 
       <ConfirmModal
         open={Boolean(moveOutTarget)}
-        title="Move Out Resident?"
-        description={`Remove ${moveOutTarget?.name} (${moveOutTarget?.role}) from Flat ${activeFlat?.flatNo}?`}
-        confirmLabel="Confirm Move Out"
+        title={t("flats.moveOutTitle")}
+        description={t("flats.moveOutDesc", {
+          name: moveOutTarget?.name || "",
+          role: moveOutTarget?.role || "",
+          flat: activeFlat?.flatNo || "",
+        })}
+        confirmLabel={t("common.delete")}
         onConfirm={confirmMoveOut}
         onCancel={() => setMoveOutTarget(null)}
       />

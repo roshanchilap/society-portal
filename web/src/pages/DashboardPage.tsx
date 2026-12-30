@@ -10,8 +10,9 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "../api/client";
 import { EmptyState, LoadingCards, PageHeader, StatCard, StatusBadge } from "../components/ui";
+import { formatCurrency, formatDate, formatNumber, formatPeriod } from "../lib/format";
 import { COMMITTEE_ROLES, useAuthStore } from "../store/authStore";
-import { useT } from "../store/langStore";
+import { translateRole, useLangStore, useT } from "../store/langStore";
 
 interface BillRow {
   id: string;
@@ -41,6 +42,7 @@ interface ComplaintRow {
 
 export default function DashboardPage() {
   const { user, society, role, flatNo, flatOwnerName } = useAuthStore();
+  const lang = useLangStore((s) => s.lang);
   const t = useT();
   const isCommittee = role ? COMMITTEE_ROLES.includes(role) : false;
   const isTenant = role === "tenant";
@@ -111,8 +113,8 @@ export default function DashboardPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={`${t("dashboard.welcome")}, ${user?.name?.split(" ")[0] || "Member"}`}
-        subtitle={`${society?.name || "Society"} · ${role ? role.charAt(0).toUpperCase() + role.slice(1) : ""}${flatNo ? ` · Flat ${flatNo}` : ""}${role === "tenant" && flatOwnerName ? ` · Owner: ${flatOwnerName}` : ""}`}
+        title={`${t("dashboard.welcome")}, ${user?.name?.split(" ")[0] || ""}`}
+        subtitle={`${society?.name || t("nav.societyPortal")} · ${role ? translateRole(role, lang) : ""}${flatNo ? ` · ${t("common.flat")} ${flatNo}` : ""}${role === "tenant" && flatOwnerName ? ` · ${t("profile.flatOwner")}: ${flatOwnerName}` : ""}`}
         action={
           <div className="flex flex-wrap gap-2">
             {!isTenant ? (
@@ -151,12 +153,12 @@ export default function DashboardPage() {
         <div className="grid gap-4 sm:grid-cols-3">
           {!isTenant ? (
             <StatCard
-              label={isCommittee ? `Society ${t("dashboard.pendingDues")}` : `Your ${t("dashboard.pendingDues")}`}
-              value={`₹${(totalDuePaise / 100).toLocaleString("en-IN")}`}
+              label={t("dashboard.pendingDues")}
+              value={formatCurrency(totalDuePaise, lang)}
               hint={
                 advanceCreditPaise > 0
-                  ? `${activeBills.filter((b) => b.status !== "paid").length} unpaid · Advance Credit: ₹${(advanceCreditPaise / 100).toLocaleString("en-IN")}`
-                  : `${activeBills.filter((b) => b.status !== "paid").length} unpaid bill(s)`
+                  ? `${formatNumber(activeBills.filter((b) => b.status !== "paid").length, lang)} ${t("billing.unpaid")} · ${t("dashboard.advanceCredit")}: ${formatCurrency(advanceCreditPaise, lang)}`
+                  : t("dashboard.duesHint")
               }
               icon={IndianRupee}
               tone={totalDuePaise > 0 ? "amber" : "emerald"}
@@ -164,23 +166,23 @@ export default function DashboardPage() {
           ) : (
             <StatCard
               label={t("dashboard.yourFlat")}
-              value={flatNo ? `${t("common.flat")} ${flatNo}` : "Tenant"}
-              hint={flatOwnerName ? `Owner: ${flatOwnerName}` : "Resident Tenant"}
+              value={flatNo ? `${t("common.flat")} ${flatNo}` : translateRole("tenant", lang)}
+              hint={flatOwnerName ? `${t("profile.flatOwner")}: ${flatOwnerName}` : translateRole("tenant", lang)}
               icon={Building2}
               tone="indigo"
             />
           )}
           <StatCard
             label={t("nav.notices")}
-            value={notices.length}
+            value={formatNumber(notices.length, lang)}
             hint={t("notices.subtitle")}
             icon={Megaphone}
             tone="indigo"
           />
           <StatCard
-            label={isCommittee ? t("dashboard.openComplaints") : `Your ${t("dashboard.openComplaints")}`}
-            value={openComplaints}
-            hint={`${complaints.length} total ticket(s)`}
+            label={t("dashboard.openComplaints")}
+            value={formatNumber(openComplaints, lang)}
+            hint={t("dashboard.complaintsHint")}
             icon={MessageSquareWarning}
             tone={openComplaints > 0 ? "rose" : "emerald"}
           />
@@ -208,8 +210,8 @@ export default function DashboardPage() {
             <div className="mt-4">
               <EmptyState
                 icon={Megaphone}
-                title="No notices yet"
-                description="Committee announcements and meeting circulars will appear here."
+                title={t("notices.emptyTitle")}
+                description={t("dashboard.noNotices")}
               />
             </div>
           ) : (
@@ -219,11 +221,7 @@ export default function DashboardPage() {
                   <div className="min-w-0">
                     <p className="truncate font-medium text-slate-800 dark:text-slate-100">{n.title}</p>
                     <p className="text-xs text-slate-400">
-                      {new Date(n.publishedAt).toLocaleDateString("en-IN", {
-                        day: "numeric",
-                        month: "short",
-                        year: "numeric",
-                      })}
+                      {formatDate(n.publishedAt, lang)}
                     </p>
                   </div>
                   <StatusBadge status={n.category} />
@@ -238,13 +236,13 @@ export default function DashboardPage() {
           <section className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                Your Recent Complaints
+                {t("dashboard.yourRecentComplaints")}
               </h2>
               <Link
                 to="/complaints"
                 className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
               >
-                Open helpdesk <ArrowRight className="h-3.5 w-3.5" />
+                {t("dashboard.viewAll")} <ArrowRight className="h-3.5 w-3.5" />
               </Link>
             </div>
 
@@ -254,8 +252,8 @@ export default function DashboardPage() {
               <div className="mt-4">
                 <EmptyState
                   icon={MessageSquareWarning}
-                  title="No complaints raised"
-                  description="Need help with maintenance or common areas? Raise a ticket anytime."
+                  title={t("complaints.emptyTitle")}
+                  description={t("dashboard.noComplaints")}
                 />
               </div>
             ) : (
@@ -265,11 +263,7 @@ export default function DashboardPage() {
                     <div className="min-w-0">
                       <p className="truncate font-medium text-slate-800 dark:text-slate-100">{c.title}</p>
                       <p className="text-xs text-slate-400">
-                        {new Date(c.createdAt).toLocaleDateString("en-IN", {
-                          day: "numeric",
-                          month: "short",
-                          year: "numeric",
-                        })}
+                        {formatDate(c.createdAt, lang)}
                       </p>
                     </div>
                     <StatusBadge status={c.status} />
@@ -298,8 +292,8 @@ export default function DashboardPage() {
             <div className="mt-4">
               <EmptyState
                 icon={CreditCard}
-                title="No bills generated"
-                description="Monthly maintenance bills will appear here once generated."
+                title={t("billing.noBills")}
+                description={t("dashboard.noBills")}
               />
             </div>
           ) : (
@@ -308,14 +302,13 @@ export default function DashboardPage() {
                 <li key={b.id} className="flex items-center justify-between gap-3 py-3 text-sm">
                   <div>
                     <p className="font-medium text-slate-800 dark:text-slate-100">
-                      Flat {b.flatNo} · {b.period}
+                      {t("common.flat")} {b.flatNo} · {formatPeriod(b.period, lang)}
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      ₹
-                      {(
-                        (b.totalPaise + (b.arrearsPaise || 0) + (b.interestPaise || 0)) /
-                        100
-                      ).toLocaleString("en-IN")}
+                      {formatCurrency(
+                        b.totalPaise + (b.arrearsPaise || 0) + (b.interestPaise || 0),
+                        lang,
+                      )}
                     </p>
                   </div>
                   <StatusBadge status={b.status} />

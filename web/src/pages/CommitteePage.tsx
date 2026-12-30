@@ -9,10 +9,11 @@ import ProtectedImage from "../components/ProtectedImage";
 import SupportChatModal from "../components/SupportChatModal";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatusBadge } from "../components/ui";
 import { formatAuditLog } from "../lib/auditFormat";
-import { digitsOnly10, INVALID_MOBILE_MSG, normalizeIndianMobile } from "../lib/phone";
+import { formatDateTime } from "../lib/format";
+import { digitsOnly10, normalizeIndianMobile } from "../lib/phone";
 import { useScrollLock } from "../lib/useScrollLock";
 import { COMMITTEE_ROLES, useAuthStore, type Role } from "../store/authStore";
-import { useT } from "../store/langStore";
+import { translateRole, useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 
 interface CommitteeMember {
@@ -116,7 +117,7 @@ export default function CommitteePage() {
       setAuditPagination(res.pagination ?? null);
       setAuditPage(targetPage);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to load audit log");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     } finally {
       setAuditLoading(false);
     }
@@ -150,16 +151,17 @@ export default function CommitteePage() {
   async function handleExportAuditCsv() {
     try {
       const res = await apiRequest<{ logs: typeof auditLogs }>("/directory/audit-log?page=1&limit=200");
+      const lang = useLangStore.getState().lang;
       const rows = [
         ["Timestamp", "Action", "Summary", "Actor", "Role"],
         ...res.logs.map((log) => {
-          const f = formatAuditLog(log);
+          const f = formatAuditLog(log, lang);
           return [
-            new Date(log.createdAt).toLocaleString("en-IN"),
+            formatDateTime(log.createdAt, lang),
             f.title,
             f.summary,
             log.actorName,
-            log.actorRole || "",
+            log.actorRole ? translateRole(log.actorRole, lang) : "",
           ].map((cell) => `"${String(cell).replace(/"/g, '""')}"`);
         }),
       ];
@@ -173,7 +175,7 @@ export default function CommitteePage() {
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to export audit log");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -182,7 +184,7 @@ export default function CommitteePage() {
       const res = await apiRequest<{ logs: typeof auditLogs }>("/directory/audit-log?page=1&limit=200");
       setAuditPrintLogs(res.logs);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to prepare audit PDF");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -197,14 +199,14 @@ export default function CommitteePage() {
           priority: supPriority,
         }),
       });
-      toast.success("Support ticket sent to platform admin");
+      toast.success(t("committee.toastTicketSent"));
       setSupSubject("");
       setSupMessage("");
       setSupPriority("normal");
       const res = await apiRequest<{ tickets: SupportTicket[] }>("/directory/support");
       setTickets(res.tickets);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to send ticket");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -233,9 +235,9 @@ export default function CommitteePage() {
       });
       setSocietyInfo(res.society);
       setShowEditSociety(false);
-      toast.success("Society info updated");
+      toast.success(t("committee.toastSocietyUpdated"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update society info");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -256,19 +258,19 @@ export default function CommitteePage() {
     try {
       if (addMode === "promote") {
         if (!selectedMemberId) {
-          toast.error("Please select a member to promote");
+          toast.error(t("error.BAD_REQUEST"));
           return;
         }
         await apiRequest(`/directory/committee/${selectedMemberId}`, {
           method: "PATCH",
           body: JSON.stringify({ role: newRole }),
         });
-        toast.success(`Member promoted to ${newRole}`);
+        toast.success(t("committee.toastPromoted"));
         setSelectedMemberId("");
       } else {
         const normalized = normalizeIndianMobile(mobile);
         if (!normalized) {
-          toast.error(INVALID_MOBILE_MSG);
+          toast.error(t("login.invalidMobile"));
           return;
         }
         const res = await apiRequest<{ tempPassword?: string | null }>("/directory/committee", {
@@ -282,8 +284,8 @@ export default function CommitteePage() {
         });
         toast.success(
           res.tempPassword
-            ? `Committee member added — Temp password: ${res.tempPassword}`
-            : "Committee member added",
+            ? `${t("committee.toastPromoted")} (${res.tempPassword})`
+            : t("committee.toastPromoted"),
         );
         setName("");
         setMobile("");
@@ -292,7 +294,7 @@ export default function CommitteePage() {
       setShowAdd(false);
       await loadCommittee();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to assign committee member");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -303,11 +305,11 @@ export default function CommitteePage() {
         body: JSON.stringify({ role: nextRole }),
       });
       toast.success(
-        nextRole === "owner" ? "Stepped down to resident owner" : `Role updated to ${nextRole}`,
+        nextRole === "owner" ? t("committee.toastSteppedDown") : t("committee.toastPromoted"),
       );
       await loadCommittee();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update role");
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
     }
   }
 
@@ -436,7 +438,7 @@ export default function CommitteePage() {
         ) : (
           <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
             {auditLogs.map((log) => {
-              const formatted = formatAuditLog(log);
+              const formatted = formatAuditLog(log, useLangStore.getState().lang);
               return (
                 <div key={log.id} className="space-y-0.5 py-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -444,13 +446,13 @@ export default function CommitteePage() {
                       {formatted.title}
                     </span>
                     <span className="text-[11px] text-slate-400">
-                      {new Date(log.createdAt).toLocaleString("en-IN")}
+                      {formatDateTime(log.createdAt, useLangStore.getState().lang)}
                     </span>
                   </div>
                   <p className="text-slate-600 dark:text-slate-300">{formatted.summary}</p>
                   <p className="text-[11px] text-slate-400">
-                    By <span className="font-medium text-slate-600 dark:text-slate-300">{log.actorName}</span>
-                    {log.actorRole ? ` (${log.actorRole})` : ""}
+                    <span className="font-medium text-slate-600 dark:text-slate-300">{log.actorName}</span>
+                    {log.actorRole ? ` (${translateRole(log.actorRole, useLangStore.getState().lang)})` : ""}
                   </p>
                 </div>
               );
@@ -888,7 +890,7 @@ export default function CommitteePage() {
               <div className="text-center">
                 <h1 className="text-lg font-bold uppercase">{societyInfo?.name || "Housing Society"}</h1>
                 <p className="text-xs font-semibold">
-                  Society Audit Log · Generated {new Date().toLocaleString("en-IN")}
+                  {t("committee.auditLog")} · {formatDateTime(new Date(), useLangStore.getState().lang)}
                 </p>
               </div>
               <table className="mt-4 w-full border-collapse border border-black text-xs">
@@ -902,11 +904,11 @@ export default function CommitteePage() {
                 </thead>
                 <tbody>
                   {auditPrintLogs.map((log) => {
-                    const f = formatAuditLog(log);
+                    const f = formatAuditLog(log, useLangStore.getState().lang);
                     return (
                       <tr key={log.id}>
                         <td className="whitespace-nowrap border border-black px-2 py-1">
-                          {new Date(log.createdAt).toLocaleString("en-IN")}
+                          {formatDateTime(log.createdAt, useLangStore.getState().lang)}
                         </td>
                         <td className="border border-black px-2 py-1 font-semibold">{f.title}</td>
                         <td className="border border-black px-2 py-1">{f.summary}</td>
