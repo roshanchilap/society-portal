@@ -292,9 +292,68 @@ billingRoutes.post("/charge-heads", requireRole("chairman", "treasurer"), async 
   return c.json({ chargeHead: created }, 201);
 });
 
+async function checkPreviousMonthClosed(
+  db: ReturnType<typeof drizzle>,
+  societyId: string,
+  period: string,
+  role: string,
+  overrideReason?: string,
+) {
+  const [py, pm] = period.split("-").map(Number);
+  const prevD = new Date(Date.UTC(py, pm - 2, 1));
+  const prevPeriod = `${prevD.getUTCFullYear()}-${String(prevD.getUTCMonth() + 1).padStart(2, "0")}`;
+
+  const [priorBill, priorClose] = await Promise.all([
+    db
+      .select({ id: bills.id })
+      .from(bills)
+      .where(and(eq(bills.societyId, societyId), lt(bills.period, period)))
+      .limit(1),
+    db
+      .select({ id: monthClosings.id })
+      .from(monthClosings)
+      .where(
+        and(
+          eq(monthClosings.societyId, societyId),
+          lt(monthClosings.period, period),
+          eq(monthClosings.status, "approved"),
+        ),
+      )
+      .limit(1),
+  ]);
+
+  // First-ever period for this society is always allowed
+  if (priorBill.length === 0 && priorClose.length === 0) {
+    return { ok: true as const, overridden: false as const, prevPeriod };
+  }
+
+  const [prevApproved] = await db
+    .select({ id: monthClosings.id })
+    .from(monthClosings)
+    .where(
+      and(
+        eq(monthClosings.societyId, societyId),
+        eq(monthClosings.period, prevPeriod),
+        eq(monthClosings.status, "approved"),
+      ),
+    )
+    .limit(1);
+
+  if (prevApproved) {
+    return { ok: true as const, overridden: false as const, prevPeriod };
+  }
+
+  const trimmedOverride = overrideReason?.trim();
+  if (trimmedOverride && role === "chairman") {
+    return { ok: true as const, overridden: true as const, prevPeriod, overrideReason: trimmedOverride };
+  }
+
+  return { ok: false as const, prevPeriod };
+}
+
 billingRoutes.post("/generate", requireRole("chairman", "treasurer"), async (c) => {
   const auth = c.get("auth");
-  const body = await c.req.json<{ period?: string; dueDate?: string }>();
+  const body = await c.req.json<{ period?: string; dueDate?: string; overrideReason?: string }>();
   const period = body.period?.trim();
   if (!period || !/^\d{4}-\d{2}$/.test(period)) {
     return c.json({ error: "BAD_REQUEST", message: "period must be YYYY-MM" }, 400);
@@ -303,6 +362,32 @@ billingRoutes.post("/generate", requireRole("chairman", "treasurer"), async (c) 
   const db = drizzle(c.env.DB);
   if (await isPeriodClosed(db, auth.societyId, period)) {
     return c.json({ error: "MONTH_CLOSED", message: `Month ${period} is closed and locked.` }, 409);
+  }
+
+  const prevCheck = await checkPreviousMonthClosed(db, auth.societyId, period, auth.role, body.overrideReason);
+  if (!prevCheck.ok) {
+    return c.json(
+      {
+        error: "PREVIOUS_MONTH_OPEN",
+        message: `Previous month ${prevCheck.prevPeriod} is not closed yet. Close ${prevCheck.prevPeriod} first (or Chairman can override with a reason).`,
+      },
+      409,
+    );
+  }
+  if (prevCheck.overridden) {
+    await writeAuditLog(db, {
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "billing.skipped_month_override",
+      entity: "bill",
+      entityId: period,
+      diff: {
+        actorRole: auth.role,
+        period,
+        skippedPrevPeriod: prevCheck.prevPeriod,
+        reason: prevCheck.overrideReason,
+      },
+    });
   }
   const result = await generateBillsForSociety(
     db,
@@ -1312,9 +1397,13 @@ async function buildMonthSnapshot(
     .filter((e) => e.paymentMode === "cash")
     .reduce((s, e) => s + e.amountPaise, 0);
 
-  const periodOutflows = await db
+  const periodAdjRows = await db
     .select({
+      flatId: billingAdjustments.flatId,
+      targetFlatId: billingAdjustments.targetFlatId,
+      kind: billingAdjustments.kind,
       amountPaise: billingAdjustments.amountPaise,
+      advanceDeltaPaise: billingAdjustments.advanceDeltaPaise,
       paymentMode: billingAdjustments.paymentMode,
     })
     .from(billingAdjustments)
@@ -1323,15 +1412,42 @@ async function buildMonthSnapshot(
         eq(billingAdjustments.societyId, societyId),
         eq(billingAdjustments.openPeriod, period),
         eq(billingAdjustments.status, "approved"),
-        inArray(billingAdjustments.kind, ["advance_refund", "reversal"]),
       ),
     );
+
+  const periodOutflows = periodAdjRows.filter(
+    (r) => r.kind === "advance_refund" || r.kind === "reversal",
+  );
   const bankOutflowPaise = periodOutflows
     .filter((r) => r.paymentMode !== "cash")
     .reduce((s, r) => s + r.amountPaise, 0);
   const cashOutflowPaise = periodOutflows
     .filter((r) => r.paymentMode === "cash")
     .reduce((s, r) => s + r.amountPaise, 0);
+
+  // Sum payment allocations for period's verified payments to derive exact overpayment -> advance
+  const allocByPayment = new Map<string, number>();
+  const verifiedIds = verifiedPayments.map((p) => p.id);
+  for (let i = 0; i < verifiedIds.length; i += 50) {
+    const aRows = await db
+      .select({
+        paymentId: paymentAllocations.paymentId,
+        amountPaise: paymentAllocations.amountPaise,
+      })
+      .from(paymentAllocations)
+      .where(inArray(paymentAllocations.paymentId, verifiedIds.slice(i, i + 50)));
+    for (const ar of aRows) {
+      allocByPayment.set(ar.paymentId, (allocByPayment.get(ar.paymentId) ?? 0) + ar.amountPaise);
+    }
+  }
+  const overpaymentByFlat = new Map<string, number>();
+  for (const p of verifiedPayments) {
+    const alloc = allocByPayment.get(p.id) ?? 0;
+    const over = Math.max(0, p.amountPaise - alloc);
+    if (over > 0) {
+      overpaymentByFlat.set(p.flatId, (overpaymentByFlat.get(p.flatId) ?? 0) + over);
+    }
+  }
 
   let totalBilledPaise = 0;
   let totalPenaltyPaise = 0;
@@ -1359,7 +1475,37 @@ async function buildMonthSnapshot(
     } else if (openingBalancePaise > 0) {
       closingArrearsPaise = Math.max(0, openingBalancePaise - collectedPaise);
     }
-    const closingAdvancePaise = Math.max(0, Number(f.advancePaise ?? 0));
+
+    // Period-ledger advance calculation (never reads live flats.advancePaise, preventing future leakage)
+    const openingAdvancePaise = usePrevClosing
+      ? prev.closingAdvancePaise
+      : b
+        ? b.advanceAppliedPaise
+        : prev
+          ? prev.closingAdvancePaise
+          : 0;
+    const overpaymentInPeriod = overpaymentByFlat.get(f.id) ?? 0;
+    const creditToAdvance =
+      periodAdjRows
+        .filter((a) => a.kind === "credit_adjustment" && a.flatId === f.id)
+        .reduce((s, a) => s + a.advanceDeltaPaise, 0) +
+      periodAdjRows
+        .filter((a) => a.kind === "advance_transfer" && a.targetFlatId === f.id)
+        .reduce((s, a) => s + a.advanceDeltaPaise, 0);
+    const advanceAppliedInPeriod = b ? b.advanceAppliedPaise : 0;
+    const advanceOutInPeriod = periodAdjRows
+      .filter(
+        (a) => (a.kind === "advance_refund" || a.kind === "advance_transfer") && a.flatId === f.id,
+      )
+      .reduce((s, a) => s + a.amountPaise, 0);
+    const closingAdvancePaise = Math.max(
+      0,
+      openingAdvancePaise +
+        overpaymentInPeriod +
+        creditToAdvance -
+        advanceAppliedInPeriod -
+        advanceOutInPeriod,
+    );
 
     totalBilledPaise += billedPaise;
     totalPenaltyPaise += penaltyPaise;
@@ -1403,48 +1549,85 @@ billingRoutes.get("/month-close", requireRole("chairman", "treasurer"), async (c
   const period = c.req.query("period")?.trim() || getIstToday().slice(0, 7);
   const db = drizzle(c.env.DB);
 
-  const [closings, adjustments, livePreview, closed] = await Promise.all([
-    db
-      .select({
-        id: monthClosings.id,
-        period: monthClosings.period,
-        version: monthClosings.version,
-        status: monthClosings.status,
-        totalsJson: monthClosings.totalsJson,
-        flatSnapshotsJson: monthClosings.flatSnapshotsJson,
-        proposedAt: monthClosings.proposedAt,
-        approvedAt: monthClosings.approvedAt,
-        reopenedAt: monthClosings.reopenedAt,
-        reopenReason: monthClosings.reopenReason,
-        proposedBy: monthClosings.proposedBy,
-        approvedBy: monthClosings.approvedBy,
-      })
-      .from(monthClosings)
-      .where(eq(monthClosings.societyId, auth.societyId))
-      .orderBy(desc(monthClosings.period), desc(monthClosings.version)),
-    db
-      .select({
-        id: billingAdjustments.id,
-        flatId: billingAdjustments.flatId,
-        flatNo: flats.flatNo,
-        kind: billingAdjustments.kind,
-        targetPeriod: billingAdjustments.targetPeriod,
-        openPeriod: billingAdjustments.openPeriod,
-        amountPaise: billingAdjustments.amountPaise,
-        reason: billingAdjustments.reason,
-        status: billingAdjustments.status,
-        proposedBy: billingAdjustments.proposedBy,
-        proposedAt: billingAdjustments.proposedAt,
-        approvedBy: billingAdjustments.approvedBy,
-        approvedAt: billingAdjustments.approvedAt,
-      })
-      .from(billingAdjustments)
-      .leftJoin(flats, eq(billingAdjustments.flatId, flats.id))
-      .where(eq(billingAdjustments.societyId, auth.societyId))
-      .orderBy(desc(billingAdjustments.proposedAt)),
-    buildMonthSnapshot(db, auth.societyId, period),
-    isPeriodClosed(db, auth.societyId, period),
-  ]);
+  const [closings, adjustmentsRaw, livePreview, closed, societyFlats, verifiedPayRows] =
+    await Promise.all([
+      db
+        .select({
+          id: monthClosings.id,
+          period: monthClosings.period,
+          version: monthClosings.version,
+          status: monthClosings.status,
+          totalsJson: monthClosings.totalsJson,
+          flatSnapshotsJson: monthClosings.flatSnapshotsJson,
+          proposedAt: monthClosings.proposedAt,
+          approvedAt: monthClosings.approvedAt,
+          reopenedAt: monthClosings.reopenedAt,
+          reopenReason: monthClosings.reopenReason,
+          proposedBy: monthClosings.proposedBy,
+          approvedBy: monthClosings.approvedBy,
+        })
+        .from(monthClosings)
+        .where(eq(monthClosings.societyId, auth.societyId))
+        .orderBy(desc(monthClosings.period), desc(monthClosings.version)),
+      db
+        .select({
+          id: billingAdjustments.id,
+          flatId: billingAdjustments.flatId,
+          targetFlatId: billingAdjustments.targetFlatId,
+          flatNo: flats.flatNo,
+          kind: billingAdjustments.kind,
+          targetPeriod: billingAdjustments.targetPeriod,
+          openPeriod: billingAdjustments.openPeriod,
+          amountPaise: billingAdjustments.amountPaise,
+          paymentMode: billingAdjustments.paymentMode,
+          reason: billingAdjustments.reason,
+          status: billingAdjustments.status,
+          proposedBy: billingAdjustments.proposedBy,
+          proposedAt: billingAdjustments.proposedAt,
+          approvedBy: billingAdjustments.approvedBy,
+          approvedAt: billingAdjustments.approvedAt,
+        })
+        .from(billingAdjustments)
+        .leftJoin(flats, eq(billingAdjustments.flatId, flats.id))
+        .where(eq(billingAdjustments.societyId, auth.societyId))
+        .orderBy(desc(billingAdjustments.proposedAt)),
+      buildMonthSnapshot(db, auth.societyId, period),
+      isPeriodClosed(db, auth.societyId, period),
+      db
+        .select({ id: flats.id, flatNo: flats.flatNo })
+        .from(flats)
+        .where(and(eq(flats.societyId, auth.societyId), isNull(flats.deletedAt))),
+      db
+        .select({
+          flatId: payments.flatId,
+          method: payments.method,
+          billPeriod: bills.period,
+          verifiedAt: payments.verifiedAt,
+        })
+        .from(payments)
+        .leftJoin(bills, eq(payments.billId, bills.id))
+        .where(and(eq(payments.societyId, auth.societyId), eq(payments.status, "verified"))),
+    ]);
+
+  const flatNoMap = new Map(societyFlats.map((f) => [f.id, f.flatNo]));
+  const adjustments = adjustmentsRaw.map((a) => ({
+    ...a,
+    targetFlatNo: a.targetFlatId ? flatNoMap.get(a.targetFlatId) ?? null : null,
+  }));
+
+  const modeSets = new Map<string, Set<"bank" | "cash">>();
+  for (const vp of verifiedPayRows) {
+    const pPeriod = vp.billPeriod || vp.verifiedAt?.slice(0, 7);
+    if (!pPeriod) continue;
+    const key = `${vp.flatId}:${pPeriod}`;
+    const set = modeSets.get(key) ?? new Set<"bank" | "cash">();
+    set.add(vp.method === "cash" ? "cash" : "bank");
+    modeSets.set(key, set);
+  }
+  const paymentModeHints: Record<string, "bank" | "cash" | "mixed"> = {};
+  for (const [k, s] of modeSets.entries()) {
+    paymentModeHints[k] = s.size === 1 ? (s.has("cash") ? "cash" : "bank") : "mixed";
+  }
 
   const userIds = Array.from(
     new Set(
@@ -1474,18 +1657,44 @@ billingRoutes.get("/month-close", requireRole("chairman", "treasurer"), async (c
       flatSnapshots: JSON.parse(cl.flatSnapshotsJson),
     })),
     adjustments,
+    paymentModeHints,
   });
 });
 
 billingRoutes.post("/month-close/propose", requireRole("chairman", "treasurer"), async (c) => {
   const auth = c.get("auth");
-  const body = await c.req.json<{ period?: string }>();
+  const body = await c.req.json<{ period?: string; overrideReason?: string }>();
   const period = body.period?.trim();
   if (!period || !/^\d{4}-\d{2}$/.test(period)) {
     return c.json({ error: "BAD_REQUEST", message: "period must be YYYY-MM" }, 400);
   }
 
   const db = drizzle(c.env.DB);
+  const prevCheck = await checkPreviousMonthClosed(db, auth.societyId, period, auth.role, body.overrideReason);
+  if (!prevCheck.ok) {
+    return c.json(
+      {
+        error: "PREVIOUS_MONTH_OPEN",
+        message: `Previous month ${prevCheck.prevPeriod} is not closed yet. Close ${prevCheck.prevPeriod} first (or Chairman can override with a reason).`,
+      },
+      409,
+    );
+  }
+  if (prevCheck.overridden) {
+    await writeAuditLog(db, {
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "month_close.skipped_month_override",
+      entity: "month_closing",
+      entityId: period,
+      diff: {
+        actorRole: auth.role,
+        period,
+        skippedPrevPeriod: prevCheck.prevPeriod,
+        reason: prevCheck.overrideReason,
+      },
+    });
+  }
   const existing = await db
     .select({ id: monthClosings.id, version: monthClosings.version, status: monthClosings.status })
     .from(monthClosings)
@@ -2091,6 +2300,7 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
   const auth = c.get("auth");
   const body = await c.req.json<{
     flatId?: string;
+    targetFlatId?: string;
     kind?: "advance_refund" | "advance_transfer" | "reversal" | "credit_adjustment" | "debit_adjustment";
     targetPeriod?: string;
     openPeriod?: string;
@@ -2123,10 +2333,41 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
   const [flat] = await db
     .select({ id: flats.id, flatNo: flats.flatNo })
     .from(flats)
-    .where(and(eq(flats.societyId, auth.societyId), eq(flats.id, body.flatId)))
+    .where(and(eq(flats.societyId, auth.societyId), eq(flats.id, body.flatId), isNull(flats.deletedAt)))
     .limit(1);
   if (!flat) {
     return c.json({ error: "NOT_FOUND", message: "Flat not found" }, 404);
+  }
+
+  let targetFlat: { id: string; flatNo: string } | null = null;
+  if (body.kind === "advance_transfer") {
+    if (!body.targetFlatId) {
+      return c.json(
+        { error: "BAD_REQUEST", message: "targetFlatId is required for advance transfer" },
+        400,
+      );
+    }
+    if (body.targetFlatId === flat.id) {
+      return c.json(
+        { error: "BAD_REQUEST", message: "Target flat must be different from source flat" },
+        400,
+      );
+    }
+    const [tf] = await db
+      .select({ id: flats.id, flatNo: flats.flatNo })
+      .from(flats)
+      .where(
+        and(
+          eq(flats.societyId, auth.societyId),
+          eq(flats.id, body.targetFlatId),
+          isNull(flats.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (!tf) {
+      return c.json({ error: "NOT_FOUND", message: "Target flat not found in this society" }, 404);
+    }
+    targetFlat = tf;
   }
 
   const targetPeriod = body.targetPeriod?.trim() || null;
@@ -2168,6 +2409,7 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
     id,
     societyId: auth.societyId,
     flatId: flat.id,
+    targetFlatId: targetFlat?.id ?? null,
     kind: body.kind,
     targetPeriod,
     openPeriod,
@@ -2188,6 +2430,7 @@ billingRoutes.post("/adjustments", requireRole("chairman", "treasurer"), async (
     diff: {
       actorRole: auth.role,
       flatNo: flat.flatNo,
+      ...(targetFlat ? { targetFlatNo: targetFlat.flatNo } : {}),
       kind: body.kind,
       openPeriod,
       targetPeriod: body.targetPeriod?.trim() || null,
@@ -2255,6 +2498,27 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
 
   let oldBalancePaise = 0;
   let newBalancePaise = 0;
+  let targetFlatNo: string | null = null;
+  let targetOldBalancePaise: number | undefined;
+  let targetNewBalancePaise: number | undefined;
+  let advanceDeltaPaise = 0;
+
+  let targetFlatRow: { id: string; flatNo: string; advancePaise: number } | undefined;
+  if (adj.kind === "advance_transfer") {
+    if (!adj.targetFlatId || adj.targetFlatId === flat?.id) {
+      return c.json({ error: "BAD_REQUEST", message: "Invalid target flat for advance transfer" }, 400);
+    }
+    const [tf] = await db
+      .select({ id: flats.id, flatNo: flats.flatNo, advancePaise: flats.advancePaise })
+      .from(flats)
+      .where(and(eq(flats.societyId, auth.societyId), eq(flats.id, adj.targetFlatId), isNull(flats.deletedAt)))
+      .limit(1);
+    if (!tf) {
+      return c.json({ error: "NOT_FOUND", message: "Target flat not found" }, 404);
+    }
+    targetFlatRow = tf;
+    targetFlatNo = tf.flatNo;
+  }
 
   if (flat) {
     if (
@@ -2303,10 +2567,55 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
   }
 
   if (flat) {
-    if (adj.kind === "advance_refund" || adj.kind === "advance_transfer") {
+    if (adj.kind === "advance_refund") {
       oldBalancePaise = flat.advancePaise;
       newBalancePaise = flat.advancePaise - adj.amountPaise;
       await db.update(flats).set({ advancePaise: newBalancePaise }).where(eq(flats.id, flat.id));
+    } else if (adj.kind === "advance_transfer" && targetFlatRow) {
+      oldBalancePaise = flat.advancePaise;
+      newBalancePaise = flat.advancePaise - adj.amountPaise;
+      await db.update(flats).set({ advancePaise: newBalancePaise }).where(eq(flats.id, flat.id));
+
+      const [targetOpenBill] = await db
+        .select()
+        .from(bills)
+        .where(
+          and(
+            eq(bills.societyId, auth.societyId),
+            eq(bills.flatId, targetFlatRow.id),
+            eq(bills.period, adj.openPeriod),
+          ),
+        )
+        .limit(1);
+
+      if (targetOpenBill && targetOpenBill.status !== "paid" && targetOpenBill.status !== "rolled_over") {
+        const due = targetOpenBill.totalPaise + targetOpenBill.arrearsPaise + targetOpenBill.interestPaise;
+        targetOldBalancePaise = Math.max(0, due - targetOpenBill.paidPaise);
+        const applied = Math.min(adj.amountPaise, targetOldBalancePaise);
+        const nextPaid = targetOpenBill.paidPaise + applied;
+        targetNewBalancePaise = Math.max(0, due - nextPaid);
+        const nextStatus = nextPaid >= due ? "paid" : nextPaid > 0 ? "part_paid" : "issued";
+        await db
+          .update(bills)
+          .set({ paidPaise: nextPaid, status: nextStatus })
+          .where(eq(bills.id, targetOpenBill.id));
+        const leftover = adj.amountPaise - applied;
+        if (leftover > 0) {
+          advanceDeltaPaise = leftover;
+          await db
+            .update(flats)
+            .set({ advancePaise: sql`${flats.advancePaise} + ${leftover}` })
+            .where(eq(flats.id, targetFlatRow.id));
+        }
+      } else {
+        targetOldBalancePaise = targetFlatRow.advancePaise;
+        targetNewBalancePaise = targetFlatRow.advancePaise + adj.amountPaise;
+        advanceDeltaPaise = adj.amountPaise;
+        await db
+          .update(flats)
+          .set({ advancePaise: targetNewBalancePaise })
+          .where(eq(flats.id, targetFlatRow.id));
+      }
     } else if (adj.kind === "credit_adjustment") {
       const [openBill] = await db
         .select()
@@ -2330,6 +2639,7 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
         await db.update(bills).set({ paidPaise: nextPaid, status: nextStatus }).where(eq(bills.id, openBill.id));
         const leftover = adj.amountPaise - applied;
         if (leftover > 0) {
+          advanceDeltaPaise = leftover;
           await db
             .update(flats)
             .set({ advancePaise: sql`${flats.advancePaise} + ${leftover}` })
@@ -2338,6 +2648,7 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
       } else {
         oldBalancePaise = flat.advancePaise;
         newBalancePaise = flat.advancePaise + adj.amountPaise;
+        advanceDeltaPaise = adj.amountPaise;
         await db
           .update(flats)
           .set({ advancePaise: newBalancePaise })
@@ -2439,6 +2750,13 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
     }
   }
 
+  if (advanceDeltaPaise > 0) {
+    await db
+      .update(billingAdjustments)
+      .set({ advanceDeltaPaise })
+      .where(eq(billingAdjustments.id, id));
+  }
+
   await writeAuditLog(db, {
     societyId: auth.societyId,
     userId: auth.sub,
@@ -2448,6 +2766,7 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
     diff: {
       actorRole: auth.role,
       flatNo: flat?.flatNo ?? null,
+      ...(targetFlatNo ? { targetFlatNo } : {}),
       kind: adj.kind,
       paymentMode: adj.paymentMode,
       openPeriod: adj.openPeriod,
@@ -2455,213 +2774,11 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
       amountPaise: adj.amountPaise,
       oldBalancePaise,
       newBalancePaise,
+      ...(targetOldBalancePaise !== undefined ? { targetOldBalancePaise } : {}),
+      ...(targetNewBalancePaise !== undefined ? { targetNewBalancePaise } : {}),
       reason: adj.reason,
     },
   });
 
   return c.json({ ok: true, status: "approved" });
-});
-
-billingRoutes.post("/adjustments/:id/reject", requireRole("chairman", "treasurer"), async (c) => {
-  const auth = c.get("auth");
-  const id = c.req.param("id");
-  const body = await c.req.json<{ reason?: string }>().catch(() => ({ reason: undefined }));
-  const reason = body.reason?.trim() || "Rejected by reviewer";
-  const db = drizzle(c.env.DB);
-
-  const [adj] = await db
-    .select()
-    .from(billingAdjustments)
-    .where(and(eq(billingAdjustments.societyId, auth.societyId), eq(billingAdjustments.id, id)))
-    .limit(1);
-
-  if (!adj) {
-    return c.json({ error: "NOT_FOUND", message: "Adjustment not found" }, 404);
-  }
-  if (adj.status !== "proposed") {
-    return c.json({ error: "CONFLICT", message: "Adjustment already processed" }, 409);
-  }
-  if (adj.proposedBy === auth.sub) {
-    const otherApprovers = await db
-      .select({ id: societyMembers.id })
-      .from(societyMembers)
-      .where(
-        and(
-          eq(societyMembers.societyId, auth.societyId),
-          sql`${societyMembers.role} IN ('chairman', 'treasurer')`,
-          sql`${societyMembers.userId} != ${auth.sub}`,
-        ),
-      )
-      .limit(1);
-    if (otherApprovers.length > 0) {
-      return c.json(
-        { error: "FORBIDDEN", message: "Use Cancel to withdraw your own proposal." },
-        403,
-      );
-    }
-  }
-
-  await db
-    .update(billingAdjustments)
-    .set({ status: "rejected", approvedBy: auth.sub, approvedAt: nowIso() })
-    .where(eq(billingAdjustments.id, id));
-
-  await writeAuditLog(db, {
-    societyId: auth.societyId,
-    userId: auth.sub,
-    action: "billing.adjustment_reject",
-    entity: "billing_adjustment",
-    entityId: id,
-    diff: {
-      actorRole: auth.role,
-      kind: adj.kind,
-      openPeriod: adj.openPeriod,
-      amountPaise: adj.amountPaise,
-      reason,
-    },
-  });
-
-  return c.json({ ok: true, status: "rejected" });
-});
-
-billingRoutes.delete("/adjustments/:id", requireRole("chairman", "treasurer"), async (c) => {
-  const auth = c.get("auth");
-  const id = c.req.param("id");
-  const db = drizzle(c.env.DB);
-
-  const [adj] = await db
-    .select()
-    .from(billingAdjustments)
-    .where(and(eq(billingAdjustments.societyId, auth.societyId), eq(billingAdjustments.id, id)))
-    .limit(1);
-
-  if (!adj) {
-    return c.json({ error: "NOT_FOUND", message: "Adjustment not found" }, 404);
-  }
-  if (adj.status !== "proposed") {
-    return c.json({ error: "CONFLICT", message: "Only proposed adjustments can be cancelled" }, 409);
-  }
-  if (adj.proposedBy !== auth.sub && auth.role !== "chairman") {
-    return c.json(
-      { error: "FORBIDDEN", message: "Only the proposer or Chairman can cancel this adjustment" },
-      403,
-    );
-  }
-
-  await db.delete(billingAdjustments).where(eq(billingAdjustments.id, id));
-
-  await writeAuditLog(db, {
-    societyId: auth.societyId,
-    userId: auth.sub,
-    action: "billing.adjustment_cancel",
-    entity: "billing_adjustment",
-    entityId: id,
-    diff: {
-      actorRole: auth.role,
-      kind: adj.kind,
-      openPeriod: adj.openPeriod,
-      amountPaise: adj.amountPaise,
-    },
-  });
-
-  return c.json({ ok: true });
-});
-
-billingRoutes.post("/month-close/:id/reject", requireRole("chairman", "treasurer"), async (c) => {
-  const auth = c.get("auth");
-  const id = c.req.param("id");
-  const body = await c.req.json<{ reason?: string }>().catch(() => ({ reason: undefined }));
-  const reason = body.reason?.trim() || "Rejected by reviewer";
-
-  const db = drizzle(c.env.DB);
-  const [closing] = await db
-    .select()
-    .from(monthClosings)
-    .where(and(eq(monthClosings.societyId, auth.societyId), eq(monthClosings.id, id)))
-    .limit(1);
-
-  if (!closing) {
-    return c.json({ error: "NOT_FOUND", message: "Month closing proposal not found" }, 404);
-  }
-  if (closing.status !== "proposed") {
-    return c.json({ error: "CONFLICT", message: "Closing is already processed" }, 409);
-  }
-  if (closing.proposedBy === auth.sub) {
-    const otherApprovers = await db
-      .select({ id: societyMembers.id })
-      .from(societyMembers)
-      .where(
-        and(
-          eq(societyMembers.societyId, auth.societyId),
-          sql`${societyMembers.role} IN ('chairman', 'treasurer')`,
-          sql`${societyMembers.userId} != ${auth.sub}`,
-        ),
-      )
-      .limit(1);
-    if (otherApprovers.length > 0) {
-      return c.json(
-        { error: "FORBIDDEN", message: "Use Cancel Proposal to withdraw your own proposal." },
-        403,
-      );
-    }
-  }
-
-  await db
-    .update(monthClosings)
-    .set({
-      status: "rejected",
-      reopenedBy: auth.sub,
-      reopenedAt: nowIso(),
-      reopenReason: reason,
-    })
-    .where(eq(monthClosings.id, id));
-
-  await writeAuditLog(db, {
-    societyId: auth.societyId,
-    userId: auth.sub,
-    action: "month_close.reject",
-    entity: "month_closing",
-    entityId: id,
-    diff: { actorRole: auth.role, period: closing.period, version: closing.version, reason },
-  });
-
-  return c.json({ ok: true, status: "rejected" });
-});
-
-billingRoutes.delete("/month-close/:id", requireRole("chairman", "treasurer"), async (c) => {
-  const auth = c.get("auth");
-  const id = c.req.param("id");
-  const db = drizzle(c.env.DB);
-
-  const [closing] = await db
-    .select()
-    .from(monthClosings)
-    .where(and(eq(monthClosings.societyId, auth.societyId), eq(monthClosings.id, id)))
-    .limit(1);
-
-  if (!closing) {
-    return c.json({ error: "NOT_FOUND", message: "Month closing proposal not found" }, 404);
-  }
-  if (closing.status !== "proposed") {
-    return c.json({ error: "CONFLICT", message: "Only proposed month closings can be cancelled" }, 409);
-  }
-  if (closing.proposedBy !== auth.sub && auth.role !== "chairman") {
-    return c.json(
-      { error: "FORBIDDEN", message: "Only the proposer or Chairman can cancel this proposal" },
-      403,
-    );
-  }
-
-  await db.delete(monthClosings).where(eq(monthClosings.id, id));
-
-  await writeAuditLog(db, {
-    societyId: auth.societyId,
-    userId: auth.sub,
-    action: "month_close.cancel",
-    entity: "month_closing",
-    entityId: id,
-    diff: { actorRole: auth.role, period: closing.period, version: closing.version },
-  });
-
-  return c.json({ ok: true });
 });

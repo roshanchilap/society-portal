@@ -428,7 +428,14 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
 
   // Generate 2027-01 bills: flat-102 had ₹400 advance, so paidPaise should start at ₹400!
   assert.equal(
-    (await req("/api/billing/generate", "POST", { period: "2027-01" }, chairTok)).status,
+    (
+      await req(
+        "/api/billing/generate",
+        "POST",
+        { period: "2027-01", overrideReason: "Test advance carry-forward" },
+        chairTok,
+      )
+    ).status,
     201,
   );
   const billsRes = await (await req("/api/billing/bills", "GET", null, chairTok)).json();

@@ -52,11 +52,14 @@ interface MonthClosingRecord {
 interface AdjustmentRecord {
   id: string;
   flatId: string | null;
+  targetFlatId?: string | null;
   flatNo: string | null;
+  targetFlatNo?: string | null;
   kind: string;
   targetPeriod: string | null;
   openPeriod: string;
   amountPaise: number;
+  paymentMode?: "bank" | "cash";
   reason: string;
   status: string;
   proposedBy: string;
@@ -92,12 +95,14 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
 
   // Adjustment form state
   const [adjFlatId, setAdjFlatId] = useState("");
+  const [adjTargetFlatId, setAdjTargetFlatId] = useState("");
   const [adjKind, setAdjKind] = useState<
     "reversal" | "advance_refund" | "advance_transfer" | "credit_adjustment" | "debit_adjustment"
   >("reversal");
   const [adjTargetPeriod, setAdjTargetPeriod] = useState("");
   const [adjAmountRupees, setAdjAmountRupees] = useState("");
   const [adjPaymentMode, setAdjPaymentMode] = useState<"bank" | "cash">("bank");
+  const [paymentModeHints, setPaymentModeHints] = useState<Record<string, "bank" | "cash" | "mixed">>({});
   const [adjReason, setAdjReason] = useState("");
   const [reasonModal, setReasonModal] = useState<{
     mode: "reject" | "reopen" | "reject_adj";
@@ -128,6 +133,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
           livePreview: { totals: MonthTotals; flatSnapshots: FlatSnapshot[] };
           closings: MonthClosingRecord[];
           adjustments: AdjustmentRecord[];
+          paymentModeHints?: Record<string, "bank" | "cash" | "mixed">;
         }>(`/billing/month-close?period=${encodeURIComponent(period)}`),
         apiRequest<{ flats: FlatOption[] }>("/flats"),
       ]);
@@ -135,6 +141,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
       setLivePreview(mc.livePreview);
       setClosings(mc.closings);
       setAdjustments(mc.adjustments);
+      setPaymentModeHints(mc.paymentModeHints ?? {});
       setFlats(fl.flats);
       if (!adjFlatId && fl.flats.length > 0) setAdjFlatId(fl.flats[0].id);
     } catch (err) {
@@ -147,6 +154,16 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const inferredHintKey =
+    adjFlatId && adjTargetPeriod.trim() ? `${adjFlatId}:${adjTargetPeriod.trim()}` : "";
+  const inferredMode = inferredHintKey ? paymentModeHints[inferredHintKey] : undefined;
+
+  useEffect(() => {
+    if (adjKind === "reversal" && (inferredMode === "bank" || inferredMode === "cash")) {
+      setAdjPaymentMode(inferredMode);
+    }
+  }, [adjKind, inferredMode]);
 
   const activeClosing = closings.find(
     (c) => c.period === period && (c.status === "approved" || c.status === "proposed"),
@@ -320,6 +337,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
         method: "POST",
         body: JSON.stringify({
           flatId: adjFlatId,
+          ...(adjKind === "advance_transfer" && adjTargetFlatId ? { targetFlatId: adjTargetFlatId } : {}),
           kind: adjKind,
           targetPeriod: adjTargetPeriod.trim() || undefined,
           openPeriod: period,
@@ -738,17 +756,47 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                 placeholder="None (optional)"
               />
             </div>
+            {adjKind === "advance_transfer" && (
+              <div>
+                <label className={labelCls}>{t("monthClose.targetFlat")}</label>
+                <select
+                  required
+                  value={adjTargetFlatId}
+                  onChange={(e) => setAdjTargetFlatId(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="">-- {t("monthClose.targetFlat")} --</option>
+                  {flats
+                    .filter((f) => f.id !== adjFlatId)
+                    .map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.flatNo}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
             {(adjKind === "reversal" || adjKind === "advance_refund") && (
               <div>
-                <label className={labelCls}>Bank / Cash Mode</label>
+                <label className={labelCls}>{t("monthClose.paymentMode")}</label>
                 <select
                   value={adjPaymentMode}
                   onChange={(e) => setAdjPaymentMode(e.target.value as "bank" | "cash")}
                   className={inputCls}
                 >
-                  <option value="bank">Bank / UPI / Cheque</option>
-                  <option value="cash">Cash</option>
+                  <option value="bank">{t("monthClose.modeBank")}</option>
+                  <option value="cash">{t("monthClose.modeCash")}</option>
                 </select>
+                {adjKind === "reversal" &&
+                  (inferredMode === "bank" || inferredMode === "cash") &&
+                  inferredMode !== adjPaymentMode && (
+                    <p className="mt-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                      {t("monthClose.modeMismatchWarn", {
+                        inferred: inferredMode === "cash" ? t("monthClose.modeCash") : t("monthClose.modeBank"),
+                        selected: adjPaymentMode === "cash" ? t("monthClose.modeCash") : t("monthClose.modeBank"),
+                      })}
+                    </p>
+                  )}
               </div>
             )}
           </div>
@@ -787,7 +835,8 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-semibold">
-                        {t("common.flat")} {a.flatNo || "-"} · {fmtRs(a.amountPaise)}
+                        {t("common.flat")} {a.flatNo || "-"}
+                        {a.targetFlatNo ? ` → ${t("common.flat")} ${a.targetFlatNo}` : ""} · {fmtRs(a.amountPaise)}
                       </span>
                       <StatusBadge status={a.status} />
                     </div>

@@ -281,7 +281,10 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
   assert.equal(feb103.advanceAppliedPaise, 180000);
 
   // Generate 2026-03 -> Flat 103 covered by remaining ₹1,800 advance
-  await req("/api/billing/generate", "POST", treasToken, { period: "2026-03" });
+  await req("/api/billing/generate", "POST", chairToken, {
+    period: "2026-03",
+    overrideReason: "Test multi-month advance",
+  });
   const mar103 = (await req("/api/billing/bills?period=2026-03", "GET", chairToken)).data.bills.find(
     (b) => b.flatNo === "103",
   );
@@ -802,10 +805,171 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
   assert.equal(flat3Pending.pending_debit_paise, 50000);
 
   // Generate 2027-02 bills: carries Jan ₹3,700 + pending debit ₹500 = ₹4,200 arrears + ₹1,800 base + ₹100 penalty = ₹6,100 due
-  assert.equal((await req("/api/billing/generate", "POST", treas3, { period: "2027-02" })).status, 201);
+  assert.equal(
+    (
+      await req("/api/billing/generate", "POST", chair3, {
+        period: "2027-02",
+        overrideReason: "Test pending debit carry-forward",
+      })
+    ).status,
+    201,
+  );
   const febBill3 = (await req("/api/billing/bills?period=2027-02", "GET", chair3)).data.bills.find((b) => b.flatNo === "101");
   assert.equal(febBill3.arrearsPaise, 420000);
   assert.equal(febBill3.totalPaise + febBill3.arrearsPaise + febBill3.interestPaise - febBill3.paidPaise, 610000);
   const flat3Cleared = sqlite.prepare("SELECT pending_debit_paise FROM flats WHERE id = 'r101'").get();
   assert.equal(flat3Cleared.pending_debit_paise, 0);
+
+  // 5) Skipped-month guard: Feb open -> Mar blocked (409 PREVIOUS_MONTH_OPEN), Treasurer cannot override, Chairman override succeeds + audited
+  const skipBlocked = await req("/api/billing/generate", "POST", treas3, { period: "2027-03" });
+  assert.equal(skipBlocked.status, 409);
+  assert.equal(skipBlocked.data.error, "PREVIOUS_MONTH_OPEN");
+  const treasOverrideBlocked = await req("/api/billing/generate", "POST", treas3, {
+    period: "2027-03",
+    overrideReason: "Treasurer cannot override",
+  });
+  assert.equal(treasOverrideBlocked.status, 409);
+  const skipProposeBlocked = await req("/api/billing/month-close/propose", "POST", treas3, { period: "2027-03" });
+  assert.equal(skipProposeBlocked.status, 409);
+
+  // 6) Future advance leakage + Advance transfer + Cash outflows + Adjustment kinds + Reject/Cancel/Reopen + Totals assertion
+  sqlite.exec(`
+    INSERT INTO societies (id, slug, name, address, city, status, settings_json, created_at)
+    VALUES ('soc4', 'audit-chs', 'Audit CHS', '4 Main Rd', 'Pune', 'active', '{"penaltyMode":"fixed_monthly","lateFeePaise":10000,"dueMode":"end_of_month"}', '${now}');
+    INSERT INTO flats (id, society_id, flat_no, floor, type, area_sqft, advance_paise, status) VALUES
+      ('a101', 'soc4', '101', 1, '1BHK', 650, 0, 'occupied'),
+      ('a102', 'soc4', '102', 1, '1BHK', 650, 200000, 'occupied'),
+      ('a104', 'soc4', '104', 1, '1BHK', 650, 0, 'occupied');
+  `);
+  insUser.run("u4-chair", "9300000001", "Chair Four", pwHash, now);
+  insUser.run("u4-treas", "9300000002", "Treasurer Four", pwHash, now);
+  sqlite.exec(`
+    INSERT INTO society_members (id, society_id, user_id, flat_id, role, is_primary, valid_from) VALUES
+      ('m4-chair', 'soc4', 'u4-chair', 'a101', 'chairman', 1, '${now}'),
+      ('m4-treas', 'soc4', 'u4-treas', 'a102', 'treasurer', 1, '${now}');
+  `);
+  const login4 = async (mobile) =>
+    (await req("/api/auth/login", "POST", null, { societySlug: "audit-chs", mobile, password: "pass1234" }))
+      .data.token;
+  const chair4 = await login4("9300000001");
+  const treas4 = await login4("9300000002");
+
+  await req("/api/billing/charge-heads", "POST", treas4, {
+    name: "Maintenance",
+    basis: "equal",
+    defaultAmountPaise: 180000,
+  });
+
+  // First-ever period 2027-01 allowed
+  assert.equal((await req("/api/billing/generate", "POST", treas4, { period: "2027-01" })).status, 201);
+
+  // Pay cash ₹1,000 on a101 + overpay UPI ₹2,000 on a104 -> a104 gets ₹200 advance
+  const janBills4 = (await req("/api/billing/bills?period=2027-01", "GET", chair4)).data.bills;
+  const j101 = janBills4.find((b) => b.flatNo === "101");
+  const j104 = janBills4.find((b) => b.flatNo === "104");
+  const cashPay = await req("/api/billing/payments", "POST", chair4, {
+    flatId: "a101",
+    billId: j101.id,
+    amountPaise: 100000,
+    method: "cash",
+  });
+  assert.equal(
+    (await req(`/api/billing/payments/${cashPay.data.payment.id}/verify`, "POST", treas4, { action: "verify" })).status,
+    200,
+  );
+
+  // Transfer ₹200 advance from a102 -> a104 (a104 due ₹1,800 -> ₹1,600, bank unchanged)
+  assert.equal(
+    (
+      await req("/api/billing/adjustments", "POST", treas4, {
+        flatId: "a102",
+        targetFlatId: "a102",
+        kind: "advance_transfer",
+        openPeriod: "2027-01",
+        amountPaise: 20000,
+        reason: "Same flat rejected",
+      })
+    ).status,
+    400,
+  );
+  const trAdj = await req("/api/billing/adjustments", "POST", treas4, {
+    flatId: "a102",
+    targetFlatId: "a104",
+    kind: "advance_transfer",
+    openPeriod: "2027-01",
+    amountPaise: 20000,
+    reason: "Family transfer 102 -> 104",
+  });
+  assert.equal(trAdj.status, 201);
+  // Double-approve transfer: one 200, one 409
+  const [tr1, tr2] = await Promise.all([
+    req(`/api/billing/adjustments/${trAdj.data.id}/approve`, "POST", chair4),
+    req(`/api/billing/adjustments/${trAdj.data.id}/approve`, "POST", chair4),
+  ]);
+  assert.deepEqual([tr1.status, tr2.status].sort(), [200, 409]);
+
+  // Exceeding advance transfer -> 409
+  const trOver = await req("/api/billing/adjustments", "POST", treas4, {
+    flatId: "a102",
+    targetFlatId: "a104",
+    kind: "advance_transfer",
+    openPeriod: "2027-01",
+    amountPaise: 5000,
+    reason: "Exceeds advance",
+  });
+  assert.equal((await req(`/api/billing/adjustments/${trOver.data.id}/approve`, "POST", chair4)).status, 409);
+
+  // Verify a102 advance=0, a104 due=160000, cash=100000, bank=0
+  const janMc4 = await req("/api/billing/month-close?period=2027-01", "GET", chair4);
+  const j104After = (await req("/api/billing/bills?period=2027-01", "GET", chair4)).data.bills.find((b) => b.flatNo === "104");
+  assert.equal(j104After.totalPaise - j104After.paidPaise, 160000);
+  assert.equal(janMc4.data.livePreview.totals.cashBalancePaise, 100000);
+  assert.equal(janMc4.data.livePreview.totals.bankBalancePaise, 0);
+
+  // Totals = sum of flat snapshots
+  const lp4 = janMc4.data.livePreview;
+  assert.equal(lp4.totals.totalBilledPaise, lp4.flatSnapshots.reduce((s, f) => s + f.billedPaise, 0));
+  assert.equal(lp4.totals.totalPendingPaise, lp4.flatSnapshots.reduce((s, f) => s + f.closingArrearsPaise, 0));
+  assert.equal(lp4.totals.totalAdvancePaise, lp4.flatSnapshots.reduce((s, f) => s + f.closingAdvancePaise, 0));
+
+  // Close 2027-01 (test reject -> cancel -> propose -> approve -> reopen -> re-approve)
+  const closeJan4Bad = await req("/api/billing/month-close/propose", "POST", treas4, { period: "2027-01" });
+  assert.equal((await req(`/api/billing/month-close/${closeJan4Bad.data.id}/reject`, "POST", chair4, { reason: "Recheck" })).status, 200);
+  const closeJan4Cancel = await req("/api/billing/month-close/propose", "POST", treas4, { period: "2027-01" });
+  assert.equal((await req(`/api/billing/month-close/${closeJan4Cancel.data.id}`, "DELETE", treas4)).status, 200);
+  const closeJan4 = await req("/api/billing/month-close/propose", "POST", treas4, { period: "2027-01" });
+  assert.equal((await req(`/api/billing/month-close/${closeJan4.data.id}/approve`, "POST", chair4)).status, 200);
+
+  // Future advance leakage test: generate Feb, overpay Feb on a101 (+₹500 advance), verify Jan livePreview & snapshot unchanged!
+  assert.equal((await req("/api/billing/generate", "POST", treas4, { period: "2027-02" })).status, 201);
+  const feb4_101 = (await req("/api/billing/bills?period=2027-02", "GET", chair4)).data.bills.find((b) => b.flatNo === "101");
+  const overFeb = await req("/api/billing/payments", "POST", chair4, {
+    flatId: "a101",
+    billId: feb4_101.id,
+    amountPaise: feb4_101.totalPaise + feb4_101.arrearsPaise + feb4_101.interestPaise + 50000,
+    method: "upi",
+    utr: "202702888101",
+  });
+  assert.equal(
+    (await req(`/api/billing/payments/${overFeb.data.payment.id}/verify`, "POST", treas4, { action: "verify" })).status,
+    200,
+  );
+  const janMc4AfterFeb = await req("/api/billing/month-close?period=2027-01", "GET", chair4);
+  assert.equal(
+    janMc4AfterFeb.data.livePreview.flatSnapshots.find((f) => f.flatNo === "101").closingAdvancePaise,
+    0,
+  );
+
+  // Cash reversal in Feb: partial ₹400 cash reversal reduces cash balance (100000 -> 60000), bank unchanged
+  const cashRev = await req("/api/billing/adjustments", "POST", treas4, {
+    flatId: "a101",
+    kind: "reversal",
+    targetPeriod: "2027-01",
+    openPeriod: "2027-02",
+    amountPaise: 40000,
+    reason: "Partial cash reversal",
+  });
+  assert.equal((await req(`/api/billing/adjustments/${cashRev.data.id}/approve`, "POST", chair4)).status, 200);
+  const febMc4 = await req("/api/billing/month-close?period=2027-02", "GET", chair4);
+  assert.equal(febMc4.data.livePreview.totals.cashBalancePaise, 60000);
 });

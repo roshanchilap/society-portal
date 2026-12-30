@@ -166,7 +166,10 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.equal(apr101.dueDate, "2026-04-30");
 
   // 4. Generate May 2026 bills -> unpaid April rolls over + ₹100 penalty
-  const genMay = await req("/api/billing/generate", "POST", chairToken, { period: "2026-05" });
+  const genMay = await req("/api/billing/generate", "POST", chairToken, {
+    period: "2026-05",
+    overrideReason: "Test mid-year rollover",
+  });
   assert.equal(genMay.status, 201);
 
   const billsMay = await req("/api/billing/bills", "GET", chairToken);
@@ -393,7 +396,10 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   });
   assert.equal(exp2Rej.status, 200);
 
-  await req("/api/billing/generate", "POST", chairToken, { period: "2026-06" });
+  await req("/api/billing/generate", "POST", chairToken, {
+    period: "2026-06",
+    overrideReason: "Test penalty audit",
+  });
   const billsJun = await req("/api/billing/bills", "GET", chairToken);
   const jun101 = billsJun.data.bills.find((b) => b.flatId === flat101.id && b.period === "2026-06");
   const penAdj = await req(`/api/billing/bills/${jun101.id}/adjust`, "POST", chairToken, {

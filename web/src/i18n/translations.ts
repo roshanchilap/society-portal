@@ -89,6 +89,7 @@ export const TRANSLATIONS = {
     "error.PASSWORD_CHANGE_REQUIRED": "Please change your temporary password before continuing.",
     "error.PAYLOAD_TOO_LARGE": "File is too large to upload.",
     "error.PLAN_LIMIT_REACHED": "Your society has reached its plan flat limit.",
+    "error.PREVIOUS_MONTH_OPEN": "Previous month is not closed yet. Close it first (or Chairman can override with a reason).",
     "error.TOO_MANY_REQUESTS": "Too many attempts. Please wait a moment and try again.",
     "error.TOTP_REQUIRED": "Two-factor authentication code is required.",
     "error.UNAUTHORIZED": "Session expired or invalid credentials.",
@@ -363,6 +364,11 @@ export const TRANSLATIONS = {
     "monthClose.toastAdjApproved": "Adjustment approved.",
     "monthClose.toastAdjRejected": "Adjustment rejected.",
     "monthClose.toastAdjCancelled": "Adjustment cancelled.",
+    "monthClose.targetFlat": "Target Flat",
+    "monthClose.paymentMode": "Bank / Cash Mode",
+    "monthClose.modeBank": "Bank / UPI / Cheque",
+    "monthClose.modeCash": "Cash",
+    "monthClose.modeMismatchWarn": "Note: Original payment was via {inferred}; you selected {selected}.",
 
     // Reconciliation
     "recon.title": "Bank Statement Reconciliation",
@@ -665,6 +671,7 @@ export const TRANSLATIONS = {
     "error.PASSWORD_CHANGE_REQUIRED": "पुढे जाण्यापूर्वी कृपया तुमचा तात्पुरता पासवर्ड बदला.",
     "error.PAYLOAD_TOO_LARGE": "फाईल खूप मोठी आहे.",
     "error.PLAN_LIMIT_REACHED": "संस्थेच्या प्लॅनची फ्लॅट मर्यादा पूर्ण झाली आहे.",
+    "error.PREVIOUS_MONTH_OPEN": "मागील महिना अजून बंद केलेला नाही. आधी तो महिना बंद करा.",
     "error.TOO_MANY_REQUESTS": "खूप प्रयत्न झाले. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा.",
     "error.TOTP_REQUIRED": "ऑथेंटिकेटर कोड आवश्यक आहे.",
     "error.UNAUTHORIZED": "सत्र संपले आहे किंवा लॉगिन माहिती चुकीची आहे.",
@@ -939,6 +946,11 @@ export const TRANSLATIONS = {
     "monthClose.toastAdjApproved": "दुरुस्ती मंजूर झाली.",
     "monthClose.toastAdjRejected": "दुरुस्ती नाकारली.",
     "monthClose.toastAdjCancelled": "दुरुस्ती रद्द केली.",
+    "monthClose.targetFlat": "लक्ष्य फ्लॅट (कोणाकडे)",
+    "monthClose.paymentMode": "बँक / रोख पद्धत",
+    "monthClose.modeBank": "बँक / UPI / चेक",
+    "monthClose.modeCash": "रोख",
+    "monthClose.modeMismatchWarn": "टीप: मूळ पेमेंट {inferred} द्वारे झाले होते; तुम्ही {selected} निवडले आहे.",
 
     // Reconciliation
     "recon.title": "बँक स्टेटमेंट जुळवणी",

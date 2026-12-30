@@ -675,10 +675,12 @@ export const billingAdjustments = sqliteTable(
       .notNull()
       .references(() => societies.id, { onDelete: "cascade" }),
     flatId: text("flat_id").references(() => flats.id, { onDelete: "set null" }),
+    targetFlatId: text("target_flat_id").references(() => flats.id, { onDelete: "set null" }),
     kind: text("kind").notNull(), // advance_refund | advance_transfer | reversal | credit_adjustment | debit_adjustment
     targetPeriod: text("target_period"),
     openPeriod: text("open_period").notNull(),
     amountPaise: integer("amount_paise").notNull(),
+    advanceDeltaPaise: integer("advance_delta_paise").notNull().default(0),
     paymentMode: text("payment_mode").notNull().default("bank"), // bank | cash
     reason: text("reason").notNull(),
     status: text("status").notNull().default("proposed"), // proposed | approved | rejected
