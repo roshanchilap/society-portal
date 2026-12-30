@@ -13,9 +13,12 @@
  * Exit code 1 = blockers remain; fix data first, then migrate.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const localWranglerBin = join(scriptDir, "..", "node_modules", "wrangler", "bin", "wrangler.js");
 
 const args = process.argv.slice(2);
 const target = args.includes("--local") ? "--local" : "--remote";
@@ -23,24 +26,28 @@ const fix = args.includes("--fix");
 const DB = "society-db";
 
 function d1(sql) {
-  const dir = mkdtempSync(join(tmpdir(), "preflight-d1-"));
-  const file = join(dir, "query.sql");
-  try {
-    writeFileSync(file, sql, "utf8");
-    const res = spawnSync(
-      "npx",
-      ["wrangler", "d1", "execute", DB, target, "--json", "--file", file],
-      { encoding: "utf8", shell: process.platform === "win32" },
-    );
-    if (res.status !== 0) {
-      console.error(`wrangler d1 execute failed:\n${res.stderr || res.stdout}`);
-      process.exit(2);
-    }
-    const parsed = JSON.parse(res.stdout);
-    return parsed[0]?.results ?? [];
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  const singleLineSql = sql.replace(/\s+/g, " ").trim();
+  const cmdArgs = ["d1", "execute", DB, target, "--json", "--command", singleLineSql];
+  const res = existsSync(localWranglerBin)
+    ? spawnSync(process.execPath, [localWranglerBin, ...cmdArgs], { encoding: "utf8" })
+    : spawnSync("npx", ["wrangler", ...cmdArgs], { encoding: "utf8" });
+  if (res.error) {
+    console.error(`Failed to run wrangler:\n${res.error.message}`);
+    process.exit(2);
   }
+  if (res.status !== 0) {
+    console.error(`wrangler d1 execute failed:\n${res.stderr || res.stdout}`);
+    process.exit(2);
+  }
+  const jsonMatch = res.stdout.match(/\[\s*\{\s*"results"/);
+  const start = jsonMatch ? jsonMatch.index : -1;
+  const end = res.stdout.lastIndexOf("]");
+  if (start < 0 || end < start) {
+    console.error(`wrangler d1 execute returned no JSON:\n${res.stdout}`);
+    process.exit(2);
+  }
+  const parsed = JSON.parse(res.stdout.slice(start, end + 1));
+  return parsed[0]?.results ?? [];
 }
 
 function hasColumn(table, column) {

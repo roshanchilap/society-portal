@@ -1,4 +1,4 @@
-# Production deploy — enforced order: backup -> preflight -> migrate -> API -> web.
+# Production deploy - enforced order: backup -> preflight -> migrate -> API -> web.
 # Run from repo root:  .\deploy.ps1
 # Never deploy API code before migrations: new code selects new columns and will 500.
 $ErrorActionPreference = "Stop"
@@ -19,11 +19,11 @@ try {
 
   Write-Host "3/5 Apply migrations (remote)..."
   npm run db:migrate:remote
-  if ($LASTEXITCODE -ne 0) { throw "Migration failed — API NOT deployed, old code still running" }
+  if ($LASTEXITCODE -ne 0) { throw "Migration failed - API NOT deployed, old code still running" }
 
   Write-Host "4/5 Deploy API..."
   npm run deploy
-  if ($LASTEXITCODE -ne 0) { throw "API deploy failed — migrations already applied, fix and redeploy API immediately" }
+  if ($LASTEXITCODE -ne 0) { throw "API deploy failed - migrations already applied, fix and redeploy API immediately" }
 }
 finally { Pop-Location }
 
