@@ -535,24 +535,14 @@ export default function MembersPage() {
         onCancel={() => setDeleteTarget(null)}
       />
 
-      {editTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <form
-            onSubmit={handleSaveEdit}
-            className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-6 shadow-2xl dark:bg-slate-900 dark:ring-1 dark:ring-slate-800"
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                Edit {editTarget.name}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditTarget(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <Modal
+        open={Boolean(editTarget)}
+        onClose={() => setEditTarget(null)}
+        title={editTarget ? `Edit ${editTarget.name}` : "Edit Member"}
+        maxWidth="max-w-sm"
+      >
+        {editTarget && (
+          <form onSubmit={handleSaveEdit} className="space-y-4">
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400">
@@ -637,20 +627,20 @@ export default function MembersPage() {
               <button
                 type="button"
                 onClick={() => setEditTarget(null)}
-                className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                className="min-h-[44px] rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200 sm:min-h-0"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                className="min-h-[44px] rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 sm:min-h-0"
               >
                 Save Changes
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 }

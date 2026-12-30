@@ -707,12 +707,12 @@ export default function BillingPage() {
 
           {!isCommittee && totalPendingPaise > 0 && society?.upiId && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-indigo-50 p-4 text-sm ring-1 ring-indigo-200 dark:bg-indigo-500/10 dark:ring-indigo-500/30">
-              <div>
+              <div className="min-w-0">
                 <p className="font-bold text-indigo-950 dark:text-indigo-200">
                   Pay ₹{(totalPendingPaise / 100).toLocaleString("en-IN")} via UPI
                 </p>
                 <p className="mt-0.5 text-xs text-indigo-800 dark:text-indigo-300">
-                  Send to <code className="font-mono font-bold">{society.upiId}</code>, then enter
+                  Send to <code className="break-all font-mono font-bold">{society.upiId}</code>, then enter
                   your 12-digit UTR below.
                 </p>
               </div>
@@ -724,7 +724,7 @@ export default function BillingPage() {
                   toast.success("UPI ID copied");
                   setTimeout(() => setCopiedUpi(false), 2000);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 sm:min-h-0"
               >
                 {copiedUpi ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 {copiedUpi ? "Copied" : "Copy UPI ID"}

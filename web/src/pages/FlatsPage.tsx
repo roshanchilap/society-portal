@@ -767,21 +767,21 @@ export default function FlatsPage() {
                   <div className="flex gap-1.5">
                     <button
                       onClick={() => openMembers(f)}
-                      className="rounded-xl bg-slate-100 p-2 text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"
                       title="Residents"
                     >
                       <UserCheck className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => handleInvite(f.id, f.flatNo)}
-                      className="rounded-xl bg-indigo-50 p-2 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
                       title="Generate Invite"
                     >
                       <UserPlus className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => openEditFlat(f)}
-                      className="rounded-xl bg-slate-100 p-2 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
                       title="Edit Flat"
                     >
                       <Pencil className="h-4 w-4" />
@@ -789,7 +789,7 @@ export default function FlatsPage() {
                     {canDeleteFlat && (
                       <button
                         onClick={() => setDeleteFlatTarget(f)}
-                        className="rounded-xl bg-rose-50 p-2 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400"
+                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400"
                         title="Delete Flat"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -801,8 +801,8 @@ export default function FlatsPage() {
             ))}
           </div>
 
-          <div className="hidden overflow-hidden rounded-2xl bg-white shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800 md:block">
-            <table className="w-full text-left text-sm">
+          <div className="hidden overflow-x-auto rounded-2xl bg-white shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800 md:block">
+            <table className="w-full min-w-[680px] text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
                 <tr>
                   <th className="px-5 py-3.5">Flat</th>
@@ -872,27 +872,16 @@ export default function FlatsPage() {
       )}
 
       {/* Residents / Assignment / Transfer Modal */}
-      {activeFlat && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl dark:bg-slate-900 dark:ring-1 dark:ring-slate-800">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  Flat {activeFlat.flatNo} — Residents & Ownership
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Manage current residents or transfer flat ownership on sale
-                </p>
-              </div>
-              <button
-                onClick={() => setActiveFlat(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="mt-3 flex gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
+      <Modal
+        open={Boolean(activeFlat)}
+        onClose={() => setActiveFlat(null)}
+        title={activeFlat ? `Flat ${activeFlat.flatNo} — Residents & Ownership` : "Residents & Ownership"}
+        subtitle="Manage current residents or transfer flat ownership on sale"
+        maxWidth="max-w-lg"
+      >
+        {activeFlat && (
+          <div>
+            <div className="flex gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setModalTab("residents")}
@@ -1088,8 +1077,8 @@ export default function FlatsPage() {
               </div>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       <Modal
         open={Boolean(inviteTarget)}

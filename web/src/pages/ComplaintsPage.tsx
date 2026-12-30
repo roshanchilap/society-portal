@@ -681,7 +681,7 @@ export default function ComplaintsPage() {
             ) : (
             <form
               onSubmit={handlePostUpdate}
-              className="shrink-0 space-y-2.5 border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 sm:px-5"
+              className="shrink-0 space-y-2.5 border-t border-slate-200 bg-white px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900 sm:px-5 sm:pb-3"
             >
               {isCommittee && (
                 <div className="flex flex-wrap items-center gap-1.5">

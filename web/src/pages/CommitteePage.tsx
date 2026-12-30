@@ -358,7 +358,7 @@ export default function CommitteePage() {
                     <QrCode className="h-3.5 w-3.5 shrink-0" />
                     <span>
                       Society UPI:{" "}
-                      <code className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                      <code className="break-all font-mono font-semibold text-slate-700 dark:text-slate-200">
                         {societyInfo.upiId}
                       </code>
                     </span>

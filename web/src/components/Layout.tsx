@@ -247,7 +247,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </div>
         <button
           onClick={() => setDrawerOpen(false)}
-          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-white lg:hidden"
+          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-white lg:hidden"
           aria-label="Close navigation"
         >
           <X className="h-5 w-5" />
@@ -286,7 +286,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </nav>
       </div>
 
-      <div className="border-t border-slate-200/80 p-3 dark:border-slate-800/80">
+      <div className="border-t border-slate-200/80 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-slate-800/80">
         <div className="flex items-center gap-3 rounded-xl bg-slate-100 px-3 py-2.5 dark:bg-slate-900/80">
           <Link
             to="/profile"
@@ -316,7 +316,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           </Link>
           <button
             onClick={logout}
-            className="rounded-lg p-2 text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
             title="Sign out"
             aria-label="Sign out"
           >
@@ -348,10 +348,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       <div className="flex min-h-screen flex-col lg:pl-64">
         {/* Top Bar */}
         <header className="no-print sticky top-0 z-20 flex items-center justify-between border-b border-slate-200/80 bg-white/85 px-4 py-2.5 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/85 lg:justify-end lg:px-8">
-          <div className="flex min-w-0 items-center gap-3 lg:hidden">
+          <div className="flex min-w-0 items-center gap-2 lg:hidden">
             <button
               onClick={() => setDrawerOpen(true)}
-              className="rounded-xl p-2 text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
               aria-label="Open menu"
             >
               <Menu className="h-5 w-5" />
@@ -366,11 +366,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <div ref={notifRef} className="relative flex items-center gap-1.5">
+          <div ref={notifRef} className="relative flex items-center gap-1">
             {!isSuperadmin && (
               <button
                 onClick={toggleLang}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 aria-label="Switch language"
                 title={lang === "en" ? "मराठी मध्ये पहा" : "Switch to English"}
               >
@@ -380,7 +380,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
             <button
               onClick={toggleTheme}
-              className="rounded-xl p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
               aria-label="Toggle theme"
               title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
             >
@@ -393,12 +393,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
             <button
               onClick={() => setNotifOpen((v) => !v)}
-              className="relative rounded-xl p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="relative inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
               aria-label="Notifications"
             >
               <Bell className="h-5 w-5" />
               {unreadCount > 0 && (
-                <span className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
+                <span className="absolute right-2 top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
                   {unreadCount > 9 ? "9+" : unreadCount}
                 </span>
               )}
@@ -465,13 +465,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-24 sm:px-6 sm:pb-10 lg:px-8 lg:py-8">
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-6 sm:pb-10 lg:px-8 lg:py-8">
           {children}
         </main>
       </div>
 
       {/* Mobile Bottom Tab Bar */}
-      <nav className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 px-1 py-1.5 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95 sm:hidden">
+      <nav className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 px-1 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95 sm:hidden">
         <div className="flex items-center justify-around">
           {mobileTabs.map(({ to, shortLabel, icon: Icon }) => {
             const active = pathname === to;
@@ -479,7 +479,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               <Link
                 key={to}
                 to={to}
-                className={`flex flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 text-[11px] font-medium transition ${
+                className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-medium transition ${
                   active
                     ? "text-indigo-600 dark:text-indigo-400"
                     : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"

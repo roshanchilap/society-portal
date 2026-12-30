@@ -456,22 +456,14 @@ export default function NoticesPage() {
       </>
       )}
 
-      {readersModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl dark:bg-slate-900 dark:ring-1 dark:ring-slate-800">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
-              <h3 className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                Read Status — {readersModal.title}
-              </h3>
-              <button
-                onClick={() => setReadersModal(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="mt-4 grid max-h-80 gap-4 overflow-y-auto text-xs sm:grid-cols-2">
+      <Modal
+        open={Boolean(readersModal)}
+        onClose={() => setReadersModal(null)}
+        title={readersModal ? `Read Status — ${readersModal.title}` : "Read Status"}
+        maxWidth="max-w-md"
+      >
+        {readersModal && (
+          <div className="grid max-h-80 gap-4 overflow-y-auto text-xs sm:grid-cols-2">
               <div>
                 <p className="font-semibold text-emerald-700 dark:text-emerald-400">
                   Seen ({readersModal.data.seen.length})
@@ -499,9 +491,8 @@ export default function NoticesPage() {
                 </ul>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       <ConfirmModal
         open={Boolean(deleteTarget)}

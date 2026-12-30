@@ -127,7 +127,7 @@ export default function LoginPage() {
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
               {mode === "login"
                 ? "Sign in with your society slug and mobile number"
-                : "Enter the 6-character invite code from your committee"}
+                : "Enter the invite code from your committee"}
             </p>
           </div>
 
@@ -197,7 +197,7 @@ export default function LoginPage() {
                       required
                       value={code}
                       onChange={(e) => setCode(e.target.value.toUpperCase())}
-                      placeholder="6-character code"
+                      placeholder="Enter invite code"
                       className="w-full rounded-xl border border-slate-300 bg-slate-50/50 py-2.5 pl-10 pr-3.5 text-sm uppercase tracking-widest transition focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-indigo-500/15 dark:border-slate-700 dark:bg-slate-800/50 dark:text-white"
                     />
                   </div>
