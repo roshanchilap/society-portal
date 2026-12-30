@@ -106,6 +106,11 @@ export default function BillingPage() {
 
   const [tab, setTab] = useState<"bills" | "defaulters" | "heads" | "reconcile" | "close">("bills");
   const [bills, setBills] = useState<Bill[]>([]);
+  const [serverSummary, setServerSummary] = useState<{
+    totalBilledPaise: number;
+    totalCollectedPaise: number;
+    totalPendingPaise: number;
+  } | null>(null);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [heads, setHeads] = useState<ChargeHead[]>([]);
   const [defaulters, setDefaulters] = useState<Defaulter[]>([]);
@@ -163,7 +168,13 @@ export default function BillingPage() {
 
   async function loadAll() {
     const reqs: Promise<unknown>[] = [
-      apiRequest<{ bills: Bill[] }>("/billing/bills?limit=1000").then((r) => setBills(r.bills)),
+      apiRequest<{
+        bills: Bill[];
+        summary?: { totalBilledPaise: number; totalCollectedPaise: number; totalPendingPaise: number };
+      }>("/billing/bills?limit=1000").then((r) => {
+        setBills(r.bills);
+        setServerSummary(r.summary ?? null);
+      }),
       loadPayments(payPage),
     ];
     if (isCommittee) {
@@ -476,15 +487,21 @@ export default function BillingPage() {
     billPeriodFilter !== "all"
       ? bills.filter((b) => b.status !== "cancelled" && b.period === billPeriodFilter)
       : activeBills;
-  const totalBilledPaise = summaryBills.reduce(
-    (s, b) => s + b.totalPaise + b.arrearsPaise + b.interestPaise,
-    0,
-  );
-  const totalCollectedPaise = summaryBills.reduce((s, b) => s + b.paidPaise, 0);
-  const totalPendingPaise = summaryBills.reduce(
-    (s, b) => s + Math.max(0, b.totalPaise + b.arrearsPaise + b.interestPaise - b.paidPaise),
-    0,
-  );
+  const totalBilledPaise =
+    billPeriodFilter === "all" && serverSummary
+      ? serverSummary.totalBilledPaise
+      : summaryBills.reduce((s, b) => s + b.totalPaise + b.arrearsPaise + b.interestPaise, 0);
+  const totalCollectedPaise =
+    billPeriodFilter === "all" && serverSummary
+      ? serverSummary.totalCollectedPaise
+      : summaryBills.reduce((s, b) => s + b.paidPaise, 0);
+  const totalPendingPaise =
+    billPeriodFilter === "all" && serverSummary
+      ? serverSummary.totalPendingPaise
+      : summaryBills.reduce(
+          (s, b) => s + Math.max(0, b.totalPaise + b.arrearsPaise + b.interestPaise - b.paidPaise),
+          0,
+        );
 
   const uniquePeriods = Array.from(new Set(bills.map((b) => b.period))).sort().reverse();
   const filteredBills = bills.filter((b) => {

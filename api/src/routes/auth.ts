@@ -367,6 +367,13 @@ authRoutes.post("/accept-invite", async (c) => {
     await recordFailedLogin(db, lockKey);
     return c.json({ error: "BAD_REQUEST", message: "Invalid or expired invite code" }, 400);
   }
+  if (invite.intendedMobile && invite.intendedMobile !== mobile) {
+    await recordFailedLogin(db, lockKey);
+    return c.json(
+      { error: "FORBIDDEN", message: "This invite code was issued for a different mobile number." },
+      403,
+    );
+  }
 
   const [existingUser] = await db.select().from(users).where(eq(users.mobile, mobile)).limit(1);
   if (existingUser) {

@@ -108,6 +108,7 @@ export const invites = sqliteTable(
     flatId: text("flat_id").references(() => flats.id, { onDelete: "cascade" }),
     codeHash: text("code_hash").notNull(),
     role: text("role").notNull(),
+    intendedMobile: text("intended_mobile"),
     expiresAt: text("expires_at").notNull(),
     usedBy: text("used_by").references(() => users.id),
     usedAt: text("used_at"),

@@ -31,6 +31,15 @@ fileRoutes.post("/upload", async (c) => {
   if (!ALLOWED_FOLDERS.has(folder)) {
     return c.json({ error: "BAD_REQUEST", message: "Invalid folder" }, 400);
   }
+  if ((folder === "expenses" || folder === "vendors") && !COMMITTEE_ROLES.includes(auth.role)) {
+    return c.json({ error: "FORBIDDEN", message: "Only committee members can upload expense/vendor files" }, 403);
+  }
+  if (folder === "notices" && auth.role !== "chairman" && auth.role !== "secretary") {
+    return c.json({ error: "FORBIDDEN", message: "Only Chairman or Secretary can upload notice files" }, 403);
+  }
+  if (folder === "payments" && auth.role === "tenant") {
+    return c.json({ error: "FORBIDDEN", message: "Tenants cannot upload payment proofs" }, 403);
+  }
   if (!(file instanceof File)) {
     return c.json({ error: "BAD_REQUEST", message: "Missing file" }, 400);
   }
@@ -43,8 +52,35 @@ fileRoutes.post("/upload", async (c) => {
     return c.json({ error: "PAYLOAD_TOO_LARGE", message: "Image exceeds 2 MB limit" }, 413);
   }
 
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const isJpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isPng =
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a;
+  const isWebp =
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50;
+  if ((ext === "jpg" && !isJpeg) || (ext === "png" && !isPng) || (ext === "webp" && !isWebp)) {
+    return c.json({ error: "BAD_REQUEST", message: "File content does not match declared image type" }, 400);
+  }
+
   const key = `societies/${auth.societyId}/${folder}/${newId()}.${ext}`;
-  await c.env.BUCKET.put(key, await file.arrayBuffer(), {
+  await c.env.BUCKET.put(key, buf, {
     httpMetadata: { contentType: file.type },
   });
 

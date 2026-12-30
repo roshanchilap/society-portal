@@ -393,6 +393,26 @@ billingRoutes.get("/bills", async (c) => {
     .innerJoin(flats, eq(bills.flatId, flats.id))
     .where(whereClause);
 
+  const summaryConditions: SQL[] = [
+    eq(bills.societyId, auth.societyId),
+    sql`${bills.status} != 'cancelled'`,
+  ];
+  if (!isCommittee) summaryConditions.push(eq(bills.flatId, auth.flatId ?? "__none__"));
+  if (period) {
+    summaryConditions.push(eq(bills.period, period));
+  } else {
+    summaryConditions.push(sql`${bills.status} != 'rolled_over'`);
+  }
+
+  const [sumRow] = await db
+    .select({
+      totalBilledPaise: sql<number>`COALESCE(SUM(${bills.totalPaise} + ${bills.arrearsPaise} + ${bills.interestPaise}), 0)`,
+      totalCollectedPaise: sql<number>`COALESCE(SUM(${bills.paidPaise}), 0)`,
+      totalPendingPaise: sql<number>`COALESCE(SUM(MAX(0, ${bills.totalPaise} + ${bills.arrearsPaise} + ${bills.interestPaise} - ${bills.paidPaise})), 0)`,
+    })
+    .from(bills)
+    .where(and(...summaryConditions));
+
   const rows = await db
     .select({
       id: bills.id,
@@ -418,6 +438,11 @@ billingRoutes.get("/bills", async (c) => {
 
   return c.json({
     bills: rows,
+    summary: {
+      totalBilledPaise: Number(sumRow?.totalBilledPaise ?? 0),
+      totalCollectedPaise: Number(sumRow?.totalCollectedPaise ?? 0),
+      totalPendingPaise: Number(sumRow?.totalPendingPaise ?? 0),
+    },
     pagination: buildPaginationMeta(page, limit, Number(countRow?.total ?? 0)),
   });
 });

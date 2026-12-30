@@ -2,6 +2,7 @@
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://society-api.srtechservices.workers.dev; connect-src 'self' https://society-api.srtechservices.workers.dev https://fcm.googleapis.com; frame-ancestors 'none'; base-uri 'self'
 
 /index.html
   Cache-Control: no-cache, no-store, must-revalidate

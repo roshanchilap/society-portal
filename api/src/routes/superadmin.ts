@@ -315,17 +315,18 @@ superadminRoutes.patch("/societies/:id", async (c) => {
         status: "active",
         createdAt: now,
       });
-    } else if (body.recoveryChairmanPassword?.trim()) {
+    } else {
+      const rawPass = body.recoveryChairmanPassword?.trim() || generateTempPassword();
+      if (!body.recoveryChairmanPassword?.trim()) tempPassword = rawPass;
       await db
         .update(users)
         .set({
-          passwordHash: await hashPassword(body.recoveryChairmanPassword.trim()),
+          passwordHash: await hashPassword(rawPass),
           tokenVersion: sql`${users.tokenVersion} + 1`,
           mustChangePassword: true,
         })
         .where(eq(users.id, userId));
-      const [created] = await db.select().from(societies).where(eq(societies.id, societyId)).limit(1);
-  await writeAuditLog(db, {
+      await writeAuditLog(db, {
         societyId,
         userId: c.get("auth").sub,
         action: "superadmin.chairman_recovery",

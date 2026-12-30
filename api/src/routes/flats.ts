@@ -610,8 +610,12 @@ flatRoutes.get("/:id/members", async (c) => {
 flatRoutes.post("/:id/invite", requireRole("chairman", "secretary"), async (c) => {
   const auth = c.get("auth");
   const flatId = c.req.param("id");
-  const body = await c.req.json<{ role?: Role; expiresInDays?: number }>();
+  const body = await c.req.json<{ role?: Role; expiresInDays?: number; mobile?: string }>();
   const role: Role = body.role ?? "owner";
+  const intendedMobile = body.mobile?.trim() ? normalizeIndianMobile(body.mobile) : null;
+  if (body.mobile?.trim() && !intendedMobile) {
+    return c.json({ error: "BAD_REQUEST", message: INVALID_MOBILE_MSG }, 400);
+  }
 
   if (!SOCIETY_ASSIGNABLE_ROLES.includes(role)) {
     return c.json({ error: "BAD_REQUEST", message: "Invalid role" }, 400);
@@ -660,6 +664,7 @@ flatRoutes.post("/:id/invite", requireRole("chairman", "secretary"), async (c) =
     flatId: flat.id,
     codeHash,
     role,
+    intendedMobile,
     expiresAt,
     createdAt: now,
   });
@@ -845,6 +850,12 @@ flatRoutes.post("/:id/transfer", requireRole("chairman", "secretary"), async (c)
 
   // 2. Either generate an invite code for the buyer OR onboard them directly
   if (body.generateInvite) {
+    const intendedMobile = body.newOwnerMobile?.trim()
+      ? normalizeIndianMobile(body.newOwnerMobile)
+      : null;
+    if (body.newOwnerMobile?.trim() && !intendedMobile) {
+      return c.json({ error: "BAD_REQUEST", message: INVALID_MOBILE_MSG }, 400);
+    }
     const rawCode = generateInviteCode();
     const codeHash = await sha256Hex(rawCode);
     const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
@@ -855,6 +866,7 @@ flatRoutes.post("/:id/transfer", requireRole("chairman", "secretary"), async (c)
       flatId: flat.id,
       codeHash,
       role: "owner",
+      intendedMobile,
       expiresAt,
       createdAt: now,
     });
