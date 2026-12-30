@@ -46,6 +46,7 @@ export default function DashboardPage() {
   const isTenant = role === "tenant";
 
   const [bills, setBills] = useState<BillRow[]>([]);
+  const [serverTotalDuePaise, setServerTotalDuePaise] = useState<number | null>(null);
   const [notices, setNotices] = useState<NoticeRow[]>([]);
   const [complaints, setComplaints] = useState<ComplaintRow[]>([]);
   const [advanceCreditPaise, setAdvanceCreditPaise] = useState(0);
@@ -60,7 +61,9 @@ export default function DashboardPage() {
     setComplaints([]);
     setAdvanceCreditPaise(0);
     Promise.all([
-      isTenant ? Promise.resolve({ bills: [] as BillRow[] }) : apiRequest<{ bills: BillRow[] }>("/billing/bills"),
+      isTenant
+        ? Promise.resolve({ bills: [] as BillRow[], summary: undefined })
+        : apiRequest<{ bills: BillRow[]; summary?: { totalPendingPaise: number } }>("/billing/bills"),
       apiRequest<{ notices: NoticeRow[] }>("/notices"),
       apiRequest<{ complaints: ComplaintRow[] }>("/complaints"),
       isTenant
@@ -72,6 +75,7 @@ export default function DashboardPage() {
       .then(([b, n, c, f]) => {
         if (cancelled) return;
         setBills(b.bills);
+        setServerTotalDuePaise(b.summary ? b.summary.totalPendingPaise : null);
         setNotices(n.notices.filter((item) => !item.isExpired));
         setComplaints(c.complaints);
         setAdvanceCreditPaise(
@@ -88,15 +92,18 @@ export default function DashboardPage() {
   }, [user?.id, role, isTenant]);
 
   const activeBills = bills.filter((b) => b.status !== "rolled_over" && b.status !== "cancelled");
-  const totalDuePaise = activeBills.reduce(
-    (sum, b) =>
-      sum +
-      Math.max(
-        0,
-        b.totalPaise + (b.arrearsPaise || 0) + (b.interestPaise || 0) - b.paidPaise,
-      ),
-    0,
-  );
+  const totalDuePaise =
+    serverTotalDuePaise !== null
+      ? serverTotalDuePaise
+      : activeBills.reduce(
+          (sum, b) =>
+            sum +
+            Math.max(
+              0,
+              b.totalPaise + (b.arrearsPaise || 0) + (b.interestPaise || 0) - b.paidPaise,
+            ),
+          0,
+        );
   const openComplaints = complaints.filter(
     (c) => c.status !== "closed" && c.status !== "resolved",
   ).length;

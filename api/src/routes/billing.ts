@@ -436,6 +436,35 @@ billingRoutes.get("/bills", async (c) => {
     .limit(limit)
     .offset(offset);
 
+  const periodScopeConditions: SQL[] = [
+    eq(bills.societyId, auth.societyId),
+    sql`${bills.status} != 'cancelled'`,
+  ];
+  if (!isCommittee) periodScopeConditions.push(eq(bills.flatId, auth.flatId ?? "__none__"));
+
+  const periodGroupRows = await db
+    .select({
+      period: bills.period,
+      totalBilledPaise: sql<number>`COALESCE(SUM(${bills.totalPaise} + ${bills.arrearsPaise} + ${bills.interestPaise}), 0)`,
+      totalCollectedPaise: sql<number>`COALESCE(SUM(${bills.paidPaise}), 0)`,
+      totalPendingPaise: sql<number>`COALESCE(SUM(MAX(0, ${bills.totalPaise} + ${bills.arrearsPaise} + ${bills.interestPaise} - ${bills.paidPaise})), 0)`,
+    })
+    .from(bills)
+    .where(and(...periodScopeConditions))
+    .groupBy(bills.period);
+
+  const periodSummaries: Record<
+    string,
+    { totalBilledPaise: number; totalCollectedPaise: number; totalPendingPaise: number }
+  > = {};
+  for (const pr of periodGroupRows) {
+    periodSummaries[pr.period] = {
+      totalBilledPaise: Number(pr.totalBilledPaise ?? 0),
+      totalCollectedPaise: Number(pr.totalCollectedPaise ?? 0),
+      totalPendingPaise: Number(pr.totalPendingPaise ?? 0),
+    };
+  }
+
   return c.json({
     bills: rows,
     summary: {
@@ -443,6 +472,7 @@ billingRoutes.get("/bills", async (c) => {
       totalCollectedPaise: Number(sumRow?.totalCollectedPaise ?? 0),
       totalPendingPaise: Number(sumRow?.totalPendingPaise ?? 0),
     },
+    periodSummaries,
     pagination: buildPaginationMeta(page, limit, Number(countRow?.total ?? 0)),
   });
 });

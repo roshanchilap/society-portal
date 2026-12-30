@@ -79,6 +79,11 @@ export default function FlatsPage() {
   const [inviteInfo, setInviteInfo] = useState<{ flat: string; code: string; role: string } | null>(
     null,
   );
+  const [inviteTarget, setInviteTarget] = useState<{ flatId: string; flatLabel: string } | null>(
+    null,
+  );
+  const [inviteRole, setInviteRole] = useState<"owner" | "tenant" | "family">("owner");
+  const [inviteMobile, setInviteMobile] = useState("");
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
 
@@ -240,7 +245,7 @@ export default function FlatsPage() {
     e.preventDefault();
     if (!activeFlat) return;
     let normalizedBuyer: string | null = null;
-    if (!tInviteOnly) {
+    if (!tInviteOnly || tMobile.trim()) {
       normalizedBuyer = normalizeIndianMobile(tMobile);
       if (!normalizedBuyer) {
         toast.error(INVALID_MOBILE_MSG);
@@ -254,7 +259,10 @@ export default function FlatsPage() {
           method: "POST",
           body: JSON.stringify(
             tInviteOnly
-              ? { generateInvite: true }
+              ? {
+                  generateInvite: true,
+                  ...(normalizedBuyer ? { newOwnerMobile: normalizedBuyer } : {}),
+                }
               : { newOwnerName: tName, newOwnerMobile: normalizedBuyer },
           ),
         },
@@ -273,13 +281,41 @@ export default function FlatsPage() {
     }
   }
 
-  async function handleInvite(flatId: string, flatLabel: string) {
-    const res = await apiRequest<{ code: string; role: string }>(`/flats/${flatId}/invite`, {
-      method: "POST",
-      body: JSON.stringify({ role: "owner" }),
-    });
-    setInviteInfo({ flat: flatLabel, code: res.code, role: res.role });
-    setCopied(false);
+  function handleInvite(flatId: string, flatLabel: string) {
+    setInviteRole("owner");
+    setInviteMobile("");
+    setInviteTarget({ flatId, flatLabel });
+  }
+
+  async function handleCreateInvite(e: FormEvent) {
+    e.preventDefault();
+    if (!inviteTarget) return;
+    let normalized: string | undefined;
+    if (inviteMobile.trim()) {
+      const n = normalizeIndianMobile(inviteMobile);
+      if (!n) {
+        toast.error(INVALID_MOBILE_MSG);
+        return;
+      }
+      normalized = n;
+    }
+    try {
+      const res = await apiRequest<{ code: string; role: string }>(
+        `/flats/${inviteTarget.flatId}/invite`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            role: inviteRole,
+            ...(normalized ? { mobile: normalized } : {}),
+          }),
+        },
+      );
+      setInviteInfo({ flat: inviteTarget.flatLabel, code: res.code, role: res.role });
+      setInviteTarget(null);
+      setCopied(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to create invite");
+    }
   }
 
   async function handleImportCsv(e: FormEvent) {
@@ -995,7 +1031,19 @@ export default function FlatsPage() {
                     Generate a Buyer Invite Code instead (buyer sets their own password)
                   </label>
 
-                  {!tInviteOnly && (
+                  {tInviteOnly ? (
+                    <div>
+                      <label className={labelCls}>Buyer 10-digit Mobile (optional, binds invite)</label>
+                      <input
+                        inputMode="numeric"
+                        maxLength={10}
+                        value={tMobile}
+                        onChange={(e) => setTMobile(digitsOnly10(e.target.value))}
+                        placeholder="Optional: 9876543210"
+                        className={inputCls}
+                      />
+                    </div>
+                  ) : (
                     <div className="grid gap-2 sm:grid-cols-2">
                       <input
                         required
@@ -1052,6 +1100,55 @@ export default function FlatsPage() {
         </div>
       )}
 
+      <Modal
+        open={Boolean(inviteTarget)}
+        onClose={() => setInviteTarget(null)}
+        title={inviteTarget ? `Generate Invite — Flat ${inviteTarget.flatLabel}` : "Generate Invite"}
+        subtitle="Optionally bind the invite code to the intended resident's 10-digit mobile."
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleCreateInvite} className="space-y-4">
+          <div>
+            <label className={labelCls}>Role</label>
+            <select
+              value={inviteRole}
+              onChange={(e) => setInviteRole(e.target.value as "owner" | "tenant" | "family")}
+              className={inputCls}
+            >
+              <option value="owner">Owner</option>
+              <option value="tenant">Tenant</option>
+              <option value="family">Family Member</option>
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Intended 10-digit Mobile (optional)</label>
+            <input
+              inputMode="numeric"
+              maxLength={10}
+              value={inviteMobile}
+              onChange={(e) => setInviteMobile(digitsOnly10(e.target.value))}
+              placeholder="9876543210 (recommended)"
+              className={inputCls}
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setInviteTarget(null)}
+              className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              Generate Code
+            </button>
+          </div>
+        </form>
+      </Modal>
+
       <ConfirmModal
         open={Boolean(deleteFlatTarget)}
         title="Delete Flat?"
@@ -1060,6 +1157,55 @@ export default function FlatsPage() {
         onConfirm={confirmDeleteFlat}
         onCancel={() => setDeleteFlatTarget(null)}
       />
+
+      <Modal
+        open={Boolean(inviteTarget)}
+        onClose={() => setInviteTarget(null)}
+        title={inviteTarget ? `Generate Invite — Flat ${inviteTarget.flatLabel}` : "Generate Invite"}
+        subtitle="Optionally bind the invite code to the intended resident's 10-digit mobile."
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleCreateInvite} className="space-y-4">
+          <div>
+            <label className={labelCls}>Role</label>
+            <select
+              value={inviteRole}
+              onChange={(e) => setInviteRole(e.target.value as "owner" | "tenant" | "family")}
+              className={inputCls}
+            >
+              <option value="owner">Owner</option>
+              <option value="tenant">Tenant</option>
+              <option value="family">Family Member</option>
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Intended 10-digit Mobile (optional)</label>
+            <input
+              inputMode="numeric"
+              maxLength={10}
+              value={inviteMobile}
+              onChange={(e) => setInviteMobile(digitsOnly10(e.target.value))}
+              placeholder="9876543210 (recommended)"
+              className={inputCls}
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setInviteTarget(null)}
+              className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              Generate Code
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <ConfirmModal
         open={Boolean(moveOutTarget)}

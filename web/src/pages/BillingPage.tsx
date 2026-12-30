@@ -111,6 +111,9 @@ export default function BillingPage() {
     totalCollectedPaise: number;
     totalPendingPaise: number;
   } | null>(null);
+  const [periodSummaries, setPeriodSummaries] = useState<
+    Record<string, { totalBilledPaise: number; totalCollectedPaise: number; totalPendingPaise: number }>
+  >({});
   const [payments, setPayments] = useState<Payment[]>([]);
   const [heads, setHeads] = useState<ChargeHead[]>([]);
   const [defaulters, setDefaulters] = useState<Defaulter[]>([]);
@@ -171,9 +174,14 @@ export default function BillingPage() {
       apiRequest<{
         bills: Bill[];
         summary?: { totalBilledPaise: number; totalCollectedPaise: number; totalPendingPaise: number };
+        periodSummaries?: Record<
+          string,
+          { totalBilledPaise: number; totalCollectedPaise: number; totalPendingPaise: number }
+        >;
       }>("/billing/bills?limit=1000").then((r) => {
         setBills(r.bills);
         setServerSummary(r.summary ?? null);
+        setPeriodSummaries(r.periodSummaries ?? {});
       }),
       loadPayments(payPage),
     ];
@@ -487,21 +495,20 @@ export default function BillingPage() {
     billPeriodFilter !== "all"
       ? bills.filter((b) => b.status !== "cancelled" && b.period === billPeriodFilter)
       : activeBills;
-  const totalBilledPaise =
-    billPeriodFilter === "all" && serverSummary
-      ? serverSummary.totalBilledPaise
-      : summaryBills.reduce((s, b) => s + b.totalPaise + b.arrearsPaise + b.interestPaise, 0);
-  const totalCollectedPaise =
-    billPeriodFilter === "all" && serverSummary
-      ? serverSummary.totalCollectedPaise
-      : summaryBills.reduce((s, b) => s + b.paidPaise, 0);
-  const totalPendingPaise =
-    billPeriodFilter === "all" && serverSummary
-      ? serverSummary.totalPendingPaise
-      : summaryBills.reduce(
-          (s, b) => s + Math.max(0, b.totalPaise + b.arrearsPaise + b.interestPaise - b.paidPaise),
-          0,
-        );
+  const activeSummary =
+    billPeriodFilter === "all" ? serverSummary : (periodSummaries[billPeriodFilter] ?? null);
+  const totalBilledPaise = activeSummary
+    ? activeSummary.totalBilledPaise
+    : summaryBills.reduce((s, b) => s + b.totalPaise + b.arrearsPaise + b.interestPaise, 0);
+  const totalCollectedPaise = activeSummary
+    ? activeSummary.totalCollectedPaise
+    : summaryBills.reduce((s, b) => s + b.paidPaise, 0);
+  const totalPendingPaise = activeSummary
+    ? activeSummary.totalPendingPaise
+    : summaryBills.reduce(
+        (s, b) => s + Math.max(0, b.totalPaise + b.arrearsPaise + b.interestPaise - b.paidPaise),
+        0,
+      );
 
   const uniquePeriods = Array.from(new Set(bills.map((b) => b.period))).sort().reverse();
   const filteredBills = bills.filter((b) => {
