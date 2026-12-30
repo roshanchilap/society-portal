@@ -174,7 +174,7 @@ test("Two-society tenant isolation & RBAC enforcement", async () => {
   // 2. Chairman A gets 404 on every Society B resource ID
   const crossTargets = [
     ["GET", "/api/flats/flat-b-1/members"],
-    ["POST", "/api/flats/flat-b-1/invite", { role: "owner" }],
+    ["POST", "/api/flats/flat-b-1/invite", { role: "owner", mobile: "9888888888" }],
     ["PATCH", "/api/billing/charge-heads/ch-b", { active: false }],
     ["POST", "/api/billing/payments/pay-b-1/verify", { action: "verify" }],
     ["GET", "/api/complaints/comp-b-1/updates"],

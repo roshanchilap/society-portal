@@ -230,9 +230,20 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
 
   const transfer = await req(`/api/flats/${flat101.id}/transfer`, "POST", chairToken, {
     generateInvite: true,
+    newOwnerMobile: "7777777777",
   });
   assert.equal(transfer.status, 201);
   assert.ok(transfer.data.code);
+
+  // Invite is bound to intended mobile: wrong mobile is rejected (403)
+  const wrongMobileJoin = await req("/api/auth/accept-invite", "POST", undefined, {
+    societySlug: "pilot",
+    code: transfer.data.code,
+    mobile: "7777777778",
+    name: "Wrong Buyer",
+    password: "buyerpassword",
+  });
+  assert.equal(wrongMobileJoin.status, 403);
 
   // Old owner is immediately blocked
   const sellerMe = await req("/api/auth/me", "GET", sellerLogin.data.token);
@@ -626,13 +637,23 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
     (
       await req(`/api/flats/${flat101.id}/invite`, "POST", secToken, {
         role: "chairman",
+        mobile: "9999900001",
       })
     ).status,
     403,
   );
 
+  // Invite requires intended mobile (400 when omitted)
+  const missingMobileInv = await req(`/api/flats/${flat101.id}/invite`, "POST", chairToken, {
+    role: "owner",
+  });
+  assert.equal(missingMobileInv.status, 400);
+
   // 2) Existing user accepting invite into another flat/society must prove password (401 on wrong pw -> 201 on correct pw)
-  const inv102 = await req(`/api/flats/${flat101.id}/invite`, "POST", chairToken, { role: "owner" });
+  const inv102 = await req(`/api/flats/${flat101.id}/invite`, "POST", chairToken, {
+    role: "owner",
+    mobile: "9999900000",
+  });
   assert.equal(inv102.status, 201);
   assert.ok(inv102.data.code.length >= 16);
   const existingWrongPw = await req("/api/auth/accept-invite", "POST", undefined, {

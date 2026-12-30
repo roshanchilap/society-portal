@@ -612,8 +612,8 @@ flatRoutes.post("/:id/invite", requireRole("chairman", "secretary"), async (c) =
   const flatId = c.req.param("id");
   const body = await c.req.json<{ role?: Role; expiresInDays?: number; mobile?: string }>();
   const role: Role = body.role ?? "owner";
-  const intendedMobile = body.mobile?.trim() ? normalizeIndianMobile(body.mobile) : null;
-  if (body.mobile?.trim() && !intendedMobile) {
+  const intendedMobile = normalizeIndianMobile(body.mobile ?? "");
+  if (!intendedMobile) {
     return c.json({ error: "BAD_REQUEST", message: INVALID_MOBILE_MSG }, 400);
   }
 
@@ -850,10 +850,8 @@ flatRoutes.post("/:id/transfer", requireRole("chairman", "secretary"), async (c)
 
   // 2. Either generate an invite code for the buyer OR onboard them directly
   if (body.generateInvite) {
-    const intendedMobile = body.newOwnerMobile?.trim()
-      ? normalizeIndianMobile(body.newOwnerMobile)
-      : null;
-    if (body.newOwnerMobile?.trim() && !intendedMobile) {
+    const intendedMobile = normalizeIndianMobile(body.newOwnerMobile ?? "");
+    if (!intendedMobile) {
       return c.json({ error: "BAD_REQUEST", message: INVALID_MOBILE_MSG }, 400);
     }
     const rawCode = generateInviteCode();
