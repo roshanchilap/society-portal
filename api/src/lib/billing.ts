@@ -198,23 +198,37 @@ export async function generateBillsForSociety(
       }
     }
 
+    const priorArrears = arrearsPaise;
+    const pendingDebit = Math.max(0, Number(flat.pendingDebitPaise ?? 0));
+    arrearsPaise = priorArrears + pendingDebit;
+
     let interestPaise = 0;
-    if (arrearsPaise > 0 && needsRolloverPenalty) {
+    if (priorArrears > 0 && needsRolloverPenalty) {
       if (settings.penaltyMode === "fixed_monthly") {
         interestPaise = settings.lateFeePaise;
       } else if (settings.penaltyMode === "percent_monthly") {
-        interestPaise = Math.round(arrearsPaise * (settings.interestPercent / 100));
+        interestPaise = Math.round(priorArrears * (settings.interestPercent / 100));
       }
     }
 
-    if (arrearsPaise > 0) {
+    if (priorArrears > 0) {
       itemsToInsert.push({
         id: newId(),
         societyId,
         billId,
         chargeHeadId: null,
         description: "Previous Arrears",
-        amountPaise: arrearsPaise,
+        amountPaise: priorArrears,
+      });
+    }
+    if (pendingDebit > 0) {
+      itemsToInsert.push({
+        id: newId(),
+        societyId,
+        billId,
+        chargeHeadId: null,
+        description: "Pending Reversal / Debit",
+        amountPaise: pendingDebit,
       });
     }
     if (interestPaise > 0) {
@@ -257,11 +271,14 @@ export async function generateBillsForSociety(
       }),
     );
 
-    if (advanceApplied > 0) {
+    if (advanceApplied > 0 || pendingDebit > 0) {
       statements.push(
         db
           .update(flats)
-          .set({ advancePaise: advanceAvail - advanceApplied })
+          .set({
+            advancePaise: advanceAvail - advanceApplied,
+            pendingDebitPaise: 0,
+          })
           .where(eq(flats.id, flat.id)),
       );
     }

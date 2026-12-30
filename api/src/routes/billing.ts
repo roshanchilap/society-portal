@@ -2184,7 +2184,12 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
 
   const [flat] = adj.flatId
     ? await db
-        .select({ id: flats.id, flatNo: flats.flatNo, advancePaise: flats.advancePaise })
+        .select({
+          id: flats.id,
+          flatNo: flats.flatNo,
+          advancePaise: flats.advancePaise,
+          pendingDebitPaise: flats.pendingDebitPaise,
+        })
         .from(flats)
         .where(eq(flats.id, adj.flatId))
         .limit(1)
@@ -2201,7 +2206,7 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
       }
       newBalancePaise = flat.advancePaise - adj.amountPaise;
       await db.update(flats).set({ advancePaise: newBalancePaise }).where(eq(flats.id, flat.id));
-    } else if (adj.kind === "credit_adjustment" || adj.kind === "reversal") {
+    } else if (adj.kind === "credit_adjustment") {
       const [openBill] = await db
         .select()
         .from(bills)
@@ -2235,6 +2240,55 @@ billingRoutes.post("/adjustments/:id/approve", requireRole("chairman", "treasure
         await db
           .update(flats)
           .set({ advancePaise: newBalancePaise })
+          .where(eq(flats.id, flat.id));
+      }
+    } else if (adj.kind === "reversal") {
+      const [openBill] = await db
+        .select()
+        .from(bills)
+        .where(
+          and(
+            eq(bills.societyId, auth.societyId),
+            eq(bills.flatId, flat.id),
+            eq(bills.period, adj.openPeriod),
+          ),
+        )
+        .limit(1);
+
+      if (openBill) {
+        const due = openBill.totalPaise + openBill.arrearsPaise + openBill.interestPaise;
+        oldBalancePaise = Math.max(0, due - openBill.paidPaise);
+        const nextArrears = openBill.arrearsPaise + adj.amountPaise;
+        const nextDue = openBill.totalPaise + nextArrears + openBill.interestPaise;
+        newBalancePaise = Math.max(0, nextDue - openBill.paidPaise);
+        const nextStatus =
+          openBill.status === "rolled_over"
+            ? "rolled_over"
+            : openBill.paidPaise >= nextDue
+              ? "paid"
+              : openBill.paidPaise > 0
+                ? "part_paid"
+                : "issued";
+        await db.batch([
+          db
+            .update(bills)
+            .set({ arrearsPaise: nextArrears, status: nextStatus })
+            .where(eq(bills.id, openBill.id)),
+          db.insert(billItems).values({
+            id: newId(),
+            societyId: auth.societyId,
+            billId: openBill.id,
+            chargeHeadId: null,
+            description: `Closed-Month Reversal (${adj.reason})`,
+            amountPaise: adj.amountPaise,
+          }),
+        ]);
+      } else {
+        oldBalancePaise = flat.pendingDebitPaise;
+        newBalancePaise = flat.pendingDebitPaise + adj.amountPaise;
+        await db
+          .update(flats)
+          .set({ pendingDebitPaise: newBalancePaise })
           .where(eq(flats.id, flat.id));
       }
     } else if (adj.kind === "debit_adjustment") {

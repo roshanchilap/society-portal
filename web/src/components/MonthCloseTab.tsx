@@ -705,7 +705,7 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                 onChange={(e) => setAdjKind(e.target.value as typeof adjKind)}
                 className={inputCls}
               >
-                <option value="reversal">Closed-Month Reversal (Credit)</option>
+                <option value="reversal">Closed-Month Reversal (Debit)</option>
                 <option value="advance_refund">Advance Refund (Flat Sale / Move-out)</option>
                 <option value="advance_transfer">Advance Transfer</option>
                 <option value="credit_adjustment">Credit Adjustment</option>

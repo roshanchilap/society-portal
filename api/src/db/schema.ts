@@ -48,6 +48,7 @@ export const flats = sqliteTable(
     areaSqft: integer("area_sqft").notNull().default(0),
     parkingSlots: integer("parking_slots").notNull().default(0),
     advancePaise: integer("advance_paise").notNull().default(0),
+    pendingDebitPaise: integer("pending_debit_paise").notNull().default(0),
     status: text("status").notNull().default("occupied"), // occupied | vacant
     deletedAt: text("deleted_at"),
   },
