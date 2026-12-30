@@ -84,9 +84,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     }
     document.addEventListener("mousedown", handleOutside);
     document.addEventListener("touchstart", handleOutside);
-    useScrollLock(drawerOpen);
-
-  return () => {
+    return () => {
       document.removeEventListener("mousedown", handleOutside);
       document.removeEventListener("touchstart", handleOutside);
     };
@@ -140,9 +138,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       }
     };
     document.addEventListener("visibilitychange", onVis);
-    useScrollLock(drawerOpen);
-
-  return () => {
+    return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
     };
@@ -266,9 +262,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <nav className="space-y-1">
           {navItems.map(({ to, label, icon: Icon }) => {
             const active = pathname === to;
-            useScrollLock(drawerOpen);
-
-  return (
+            return (
               <Link
                 key={to}
                 to={to}
@@ -484,9 +478,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <div className="flex items-center justify-around">
           {mobileTabs.map(({ to, shortLabel, icon: Icon }) => {
             const active = pathname === to;
-            useScrollLock(drawerOpen);
-
-  return (
+            return (
               <Link
                 key={to}
                 to={to}
