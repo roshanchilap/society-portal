@@ -436,8 +436,8 @@ export default function FlatsPage() {
       />
 
       {inviteInfo && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-emerald-50 p-4 text-sm text-emerald-900 ring-1 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-200 dark:ring-emerald-500/30">
-          <div>
+        <div className="flex flex-col gap-3 rounded-2xl bg-emerald-50 p-4 text-sm text-emerald-900 ring-1 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-200 dark:ring-emerald-500/30 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
             <p className="font-semibold">
               Invite Code for Flat {inviteInfo.flat} ({inviteInfo.role})
             </p>
@@ -445,13 +445,13 @@ export default function FlatsPage() {
               Share this code with the resident so they can join via "Use Invite Code" on login.
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <code className="rounded-lg bg-white px-3 py-1.5 font-mono text-base font-bold tracking-widest text-emerald-800 ring-1 ring-emerald-200 dark:bg-slate-900 dark:text-emerald-300 dark:ring-emerald-500/30">
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="break-all rounded-lg bg-white px-3 py-1.5 font-mono text-sm font-bold tracking-wider text-emerald-800 ring-1 ring-emerald-200 dark:bg-slate-900 dark:text-emerald-300 dark:ring-emerald-500/30 sm:text-base">
               {inviteInfo.code}
             </code>
             <button
               onClick={copyInvite}
-              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
             >
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copied ? "Copied" : "Copy"}
@@ -750,10 +750,10 @@ export default function FlatsPage() {
             {filtered.map((f) => (
               <div
                 key={f.id}
-                className="flex items-center justify-between rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800"
+                className="space-y-3 rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800"
               >
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-base font-bold text-slate-900 dark:text-white">
                       Flat {f.flatNo}
                     </span>
@@ -764,33 +764,35 @@ export default function FlatsPage() {
                   </p>
                 </div>
                 {canManageFlats && (
-                  <div className="flex gap-1.5">
+                  <div className="flex items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
                     <button
                       onClick={() => openMembers(f)}
-                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                      title="Residents"
+                      className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                     >
-                      <UserCheck className="h-4 w-4" />
+                      <UserCheck className="h-3.5 w-3.5" />
+                      Residents
                     </button>
                     <button
                       onClick={() => handleInvite(f.id, f.flatNo)}
-                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
-                      title="Generate Invite"
+                      className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300"
                     >
-                      <UserPlus className="h-4 w-4" />
+                      <UserPlus className="h-3.5 w-3.5" />
+                      Invite
                     </button>
                     <button
                       onClick={() => openEditFlat(f)}
-                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                      className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
                       title="Edit Flat"
+                      aria-label={`Edit Flat ${f.flatNo}`}
                     >
                       <Pencil className="h-4 w-4" />
                     </button>
                     {canDeleteFlat && (
                       <button
                         onClick={() => setDeleteFlatTarget(f)}
-                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400"
+                        className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-400"
                         title="Delete Flat"
+                        aria-label={`Delete Flat ${f.flatNo}`}
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
