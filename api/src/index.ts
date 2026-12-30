@@ -1,8 +1,8 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { societies, societyMembers } from "./db/schema";
+import { bills, monthClosings, societies, societyMembers } from "./db/schema";
 import { writeAuditLog } from "./lib/audit";
 import { applyOverduePenaltiesForSociety, generateBillsForSociety, getIstToday, parseSocietySettings } from "./lib/billing";
 import { sendPushToSociety } from "./lib/webpush";
@@ -76,9 +76,11 @@ export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext) {
     // Cloudflare Cron runs in UTC; shift +05:30 for IST
-    const istNow = new Date(Date.now() + 330 * 60 * 1000);
     const istToday = getIstToday();
     const period = istToday.slice(0, 7);
+    const [py, pm] = period.split("-").map(Number);
+    const prevD = new Date(Date.UTC(py, pm - 2, 1));
+    const prevPeriod = `${prevD.getUTCFullYear()}-${String(prevD.getUTCMonth() + 1).padStart(2, "0")}`;
 
     const db = drizzle(env.DB);
     const activeSocieties = await db
@@ -87,43 +89,96 @@ export default {
       .where(inArray(societies.status, ["active", "trial"]));
 
     for (const soc of activeSocieties) {
-      const [admin] = await db
-        .select({ userId: societyMembers.userId })
-        .from(societyMembers)
-        .where(
-          and(
-            eq(societyMembers.societyId, soc.id),
-            inArray(societyMembers.role, ["chairman", "treasurer", "secretary"]),
-          ),
-        )
-        .limit(1);
+      try {
+        const [admin] = await db
+          .select({ userId: societyMembers.userId })
+          .from(societyMembers)
+          .where(
+            and(
+              eq(societyMembers.societyId, soc.id),
+              inArray(societyMembers.role, ["chairman", "treasurer", "secretary"]),
+            ),
+          )
+          .limit(1);
 
-      if (!admin) continue;
+        if (!admin) continue;
 
-      // Daily post-due-date penalty check (idempotent per flat+month)
-      await applyOverduePenaltiesForSociety(db, soc.id, istToday, admin.userId, "system");
+        // Daily post-due-date penalty check (idempotent per flat+month)
+        await applyOverduePenaltiesForSociety(db, soc.id, istToday, admin.userId, "system");
 
-      // Monthly bill generation on the 1st of the month at 00:00 IST
-      if (istNow.getUTCDate() !== 1) continue;
-      const settings = parseSocietySettings(soc.settingsJson);
-      if (!settings.autoBillingEnabled) continue;
+        // Monthly bill generation (idempotent catch-up safe on any day of month)
+        const settings = parseSocietySettings(soc.settingsJson);
+        if (!settings.autoBillingEnabled) continue;
 
-      const res = await generateBillsForSociety(db, soc.id, period, admin.userId);
-      if (res.generatedCount > 0) {
-        await writeAuditLog(db, {
-          societyId: soc.id,
-          userId: admin.userId,
-          action: "billing.cron_generate",
-          entity: "bill",
-          entityId: period,
-          diff: { generatedCount: res.generatedCount },
-        });
-        await sendPushToSociety(env, soc.id, {
-          title: `New Maintenance Bill — ${period}`,
-          body: `${res.generatedCount} flat bill(s) generated. Tap to view & pay.`,
-          url: "/billing",
-          tag: `bill-${period}`,
-        });
+        // Same gates as manual: period must not be closed; previous month must be closed unless first-ever period
+        const [thisClosed] = await db
+          .select({ id: monthClosings.id })
+          .from(monthClosings)
+          .where(
+            and(
+              eq(monthClosings.societyId, soc.id),
+              eq(monthClosings.period, period),
+              eq(monthClosings.status, "approved"),
+            ),
+          )
+          .limit(1);
+        if (thisClosed) continue;
+
+        const [priorBill, priorClose] = await Promise.all([
+          db
+            .select({ id: bills.id })
+            .from(bills)
+            .where(and(eq(bills.societyId, soc.id), lt(bills.period, period)))
+            .limit(1),
+          db
+            .select({ id: monthClosings.id })
+            .from(monthClosings)
+            .where(
+              and(
+                eq(monthClosings.societyId, soc.id),
+                lt(monthClosings.period, period),
+                eq(monthClosings.status, "approved"),
+              ),
+            )
+            .limit(1),
+        ]);
+        if (priorBill.length > 0 || priorClose.length > 0) {
+          const [prevClosed] = await db
+            .select({ id: monthClosings.id })
+            .from(monthClosings)
+            .where(
+              and(
+                eq(monthClosings.societyId, soc.id),
+                eq(monthClosings.period, prevPeriod),
+                eq(monthClosings.status, "approved"),
+              ),
+            )
+            .limit(1);
+          if (!prevClosed) {
+            console.warn(`Cron skipped ${soc.id} (${period}): previous month ${prevPeriod} not closed`);
+            continue;
+          }
+        }
+
+        const res = await generateBillsForSociety(db, soc.id, period, admin.userId);
+        if (res.generatedCount > 0) {
+          await writeAuditLog(db, {
+            societyId: soc.id,
+            userId: admin.userId,
+            action: "billing.cron_generate",
+            entity: "bill",
+            entityId: period,
+            diff: { generatedCount: res.generatedCount },
+          });
+          await sendPushToSociety(env, soc.id, {
+            title: `New Maintenance Bill — ${period}`,
+            body: `${res.generatedCount} flat bill(s) generated. Tap to view & pay.`,
+            url: "/billing",
+            tag: `bill-${period}`,
+          });
+        }
+      } catch (err) {
+        console.error(`Cron failed for society ${soc.id}:`, err);
       }
     }
   },

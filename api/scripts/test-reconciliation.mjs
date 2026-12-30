@@ -283,12 +283,13 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
     404,
   );
 
-  // Check queue matching
+  // Check queue matching (privacy: lineHash must NOT be returned!)
   const qData = await (await req("/api/billing/reconciliation/queue", "GET", null, treasTok)).json();
-  const exactTxn = qData.transactions.find((t) => t.lineHash === "hash-1");
-  const unknownTxn = qData.transactions.find((t) => t.lineHash === "hash-2");
-  const treasTxn = qData.transactions.find((t) => t.lineHash === "hash-3");
-  const dupTxn = qData.transactions.find((t) => t.lineHash === "hash-4");
+  assert.equal("lineHash" in qData.transactions[0], false);
+  const exactTxn = qData.transactions.find((t) => t.utr === "123456789012" && t.narration.includes("Maint"));
+  const unknownTxn = qData.transactions.find((t) => t.utr === "999888777666");
+  const treasTxn = qData.transactions.find((t) => t.utr === "555444333222");
+  const dupTxn = qData.transactions.find((t) => t.utr === "123456789012" && t.narration.includes("Dup"));
 
   assert.equal(exactTxn.matchConfidence, "exact");
   assert.equal(exactTxn.suggestedFlatId, "flat-101");
@@ -296,22 +297,70 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
   assert.equal(unknownTxn.matchStatus, "unmatched");
   assert.equal(unknownTxn.matchConfidence, "none");
 
-  // Bulk approve exact match -> Flat 101 bill paid + receipt issued
-  const bulkRes = await req(
-    "/api/billing/reconciliation/bulk-approve",
+  // Privacy preview accepts hashes only (ignores full rows)
+  const prevRes = await req(
+    "/api/billing/reconciliation/preview",
     "POST",
-    { transactionIds: [exactTxn.id] },
+    { hashes: ["non-existent-hash-1", "non-existent-hash-1"] },
     treasTok,
   );
-  assert.equal(bulkRes.status, 200);
-  assert.equal((await bulkRes.json()).approvedCount, 1);
+  assert.equal(prevRes.status, 200);
+  const prevJson = await prevRes.json();
+  assert.equal(prevJson.rowsNew, 1);
+  assert.equal(prevJson.rowsDuplicate, 1);
+
+  // Strict server-side validation: invalid calendar date, bad direction, non-positive amount
+  assert.equal(
+    (
+      await req(
+        "/api/billing/reconciliation/import",
+        "POST",
+        { fileName: "bad.csv", rows: [{ txnDate: "2026-02-31", amountPaise: 1000, direction: "credit", narration: "Bad date" }] },
+        treasTok,
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await req(
+        "/api/billing/reconciliation/import",
+        "POST",
+        { fileName: "bad.csv", rows: [{ txnDate: "2026-12-01", amountPaise: 1000, direction: "invalid", narration: "Bad dir" }] },
+        treasTok,
+      )
+    ).status,
+    400,
+  );
+
+  // Maker-checker: importer (treasTok) CANNOT approve own imported row when chairTok exists -> 403
+  assert.equal(
+    (
+      await req(
+        `/api/billing/reconciliation/transactions/${exactTxn.id}/approve`,
+        "POST",
+        { flatId: "flat-101" },
+        treasTok,
+      )
+    ).status,
+    403,
+  );
+
+  // Concurrent/double approve by Chairman -> one 200, one 409, rowsMatched incremented ONCE!
+  const [app1, app2] = await Promise.all([
+    req(`/api/billing/reconciliation/transactions/${exactTxn.id}/approve`, "POST", { flatId: "flat-101" }, chairTok),
+    req(`/api/billing/reconciliation/transactions/${exactTxn.id}/approve`, "POST", { flatId: "flat-101" }, chairTok),
+  ]);
+  assert.deepEqual([app1.status, app2.status].sort(), [200, 409]);
+  const impAfterOne = sqlite.prepare("SELECT rows_matched FROM bank_imports WHERE id = ?").get(impData.import.id);
+  assert.equal(impAfterOne.rows_matched, 1);
 
   // Duplicate UTR cannot verify a second payment
   const dupApprove = await req(
     `/api/billing/reconciliation/transactions/${dupTxn.id}/approve`,
     "POST",
     { flatId: "flat-102" },
-    treasTok,
+    chairTok,
   );
   assert.equal(dupApprove.status, 409);
 
@@ -340,8 +389,41 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
   );
   assert.equal(rbAfter.status, 409);
 
-  // Manual assign unknownTxn (₹1,800) to flat-102 -> learns payer_mapping!
-  // First test partial payment (₹1,000) + overpayment (₹1,200) -> ₹800 paid + ₹400 advance!
+  // Ignore -> cannot approve / bulk-approve -> unignore restores
+  assert.equal(
+    (
+      await req(
+        `/api/billing/reconciliation/transactions/${unknownTxn.id}/ignore`,
+        "POST",
+        { reason: "other_income" },
+        chairTok,
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await req(
+        `/api/billing/reconciliation/transactions/${unknownTxn.id}/approve`,
+        "POST",
+        { flatId: "flat-102" },
+        chairTok,
+      )
+    ).status,
+    409,
+  );
+  const bulkIgnored = await (
+    await req("/api/billing/reconciliation/bulk-approve", "POST", { transactionIds: [unknownTxn.id] }, chairTok)
+  ).json();
+  assert.equal(bulkIgnored.approvedCount, 0);
+  assert.equal(bulkIgnored.skipped.length, 1);
+  assert.equal(
+    (await req(`/api/billing/reconciliation/transactions/${unknownTxn.id}/unignore`, "POST", {}, chairTok)).status,
+    200,
+  );
+
+  // Partial payment (₹1,000) + overpayment (₹1,200) -> ₹800 paid + ₹400 advance!
+  // Also tests bank narration containing "CASH" stays method="bank" (never cash!)
   const imp2 = await req(
     "/api/billing/reconciliation/import",
     "POST",
@@ -352,10 +434,10 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
           txnDate: "2026-12-10",
           amountPaise: 100000,
           direction: "credit",
-          narration: "UPI/777111222333/owner102@okicici/Part",
+          narration: "BY CASH DEPOSIT 777111222333 owner102@okicici",
           utr: "777111222333",
           payerKey: "owner102@okicici",
-          lineHash: "hash-part",
+          lineHash: "client-fake-hash-1",
         },
         {
           txnDate: "2026-12-11",
@@ -364,7 +446,7 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
           narration: "UPI/777111222444/owner102@okicici/Rest",
           utr: "777111222444",
           payerKey: "owner102@okicici",
-          lineHash: "hash-over",
+          lineHash: "client-fake-hash-2",
         },
       ],
     },
@@ -372,61 +454,37 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
   );
   assert.equal(imp2.status, 201);
   const q2 = await (await req("/api/billing/reconciliation/queue", "GET", null, treasTok)).json();
-  const partTxn = q2.transactions.find((t) => t.lineHash === "hash-part");
-  const overTxn = q2.transactions.find((t) => t.lineHash === "hash-over");
+  const partTxn = q2.transactions.find((t) => t.utr === "777111222333");
+  const overTxn = q2.transactions.find((t) => t.utr === "777111222444");
 
-  // Approve ₹1,000 for flat-102 -> bill becomes part_paid (₹1,000 / ₹1,800) + learns owner102@okicici
+  // Approve both as Chairman (since Treasurer imported them)
   assert.equal(
     (
       await req(
         `/api/billing/reconciliation/transactions/${partTxn.id}/approve`,
         "POST",
         { flatId: "flat-102" },
-        treasTok,
+        chairTok,
       )
     ).status,
     200,
   );
-  // Approve ₹1,200 for flat-102 -> remaining ₹800 pays off bill, ₹400 stored as advance_paise!
+  const cashNarrPay = sqlite.prepare("SELECT method FROM payments WHERE utr = '777111222333'").get();
+  assert.equal(cashNarrPay.method, "bank");
+
   assert.equal(
     (
       await req(
         `/api/billing/reconciliation/transactions/${overTxn.id}/approve`,
         "POST",
         { flatId: "flat-102" },
-        treasTok,
+        chairTok,
       )
     ).status,
     200,
   );
 
-  // Next import with owner102@okicici should be suggested as HIGH!
-  const imp3 = await req(
-    "/api/billing/reconciliation/import",
-    "POST",
-    {
-      fileName: "feb.csv",
-      rows: [
-        {
-          txnDate: "2027-01-05",
-          amountPaise: 140000,
-          direction: "credit",
-          narration: "UPI/888111222333/owner102@okicici/Jan",
-          utr: "888111222333",
-          payerKey: "owner102@okicici",
-          lineHash: "hash-learned",
-        },
-      ],
-    },
-    treasTok,
-  );
-  assert.equal(imp3.status, 201);
-  const q3 = await (await req("/api/billing/reconciliation/queue", "GET", null, treasTok)).json();
-  const learnedTxn = q3.transactions.find((t) => t.lineHash === "hash-learned");
-  assert.equal(learnedTxn.matchConfidence, "high");
-  assert.equal(learnedTxn.suggestedFlatId, "flat-102");
-
-  // Generate 2027-01 bills: flat-102 had ₹400 advance, so paidPaise should start at ₹400!
+  // Generate 2027-01 bills: flat-102 had ₹400 advance, so paidPaise should start at ₹400 (₹1,400 due)!
   assert.equal(
     (
       await req(
@@ -442,6 +500,156 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
   const jan102 = billsRes.bills.find((b) => b.flatId === "flat-102" && b.period === "2027-01");
   assert.equal(jan102.paidPaise, 40000);
   assert.equal(jan102.status, "part_paid");
+
+  // Next import with owner102@okicici (confirmedCount=2!) should be suggested as HIGH!
+  // Also test D10: UTR matches submitted payment with DIFFERENT amount -> flagged utr_amount_mismatch
+  const subMismatch = await req(
+    "/api/billing/payments",
+    "POST",
+    { amountPaise: 150000, method: "upi", utr: "666555444333" },
+    resTok,
+  );
+  assert.equal(subMismatch.status, 201);
+
+  const imp3 = await req(
+    "/api/billing/reconciliation/import",
+    "POST",
+    {
+      fileName: "feb.csv",
+      rows: [
+        {
+          txnDate: "2027-01-05",
+          amountPaise: 140000,
+          direction: "credit",
+          narration: "UPI/888111222333/owner102@okicici/Jan",
+          utr: "888111222333",
+          payerKey: "owner102@okicici",
+        },
+        {
+          txnDate: "2027-01-06",
+          amountPaise: 180000,
+          direction: "credit",
+          narration: "UPI/666555444333/owner102@okicici/Mismatch",
+          utr: "666555444333",
+          payerKey: "owner102@okicici",
+        },
+      ],
+    },
+    treasTok,
+  );
+  assert.equal(imp3.status, 201);
+  const q3 = await (await req("/api/billing/reconciliation/queue", "GET", null, treasTok)).json();
+  const learnedTxn = q3.transactions.find((t) => t.utr === "888111222333");
+  const mismatchTxn = q3.transactions.find((t) => t.utr === "666555444333");
+  assert.equal(learnedTxn.matchConfidence, "high");
+  assert.equal(learnedTxn.suggestedFlatId, "flat-102");
+  // D10: UTR mismatch blocks weaker payer match!
+  assert.equal(mismatchTxn.matchStatus, "unmatched");
+  assert.equal(mismatchTxn.ignoreReason, "utr_amount_mismatch");
+
+  // B6: Resident submits UTR AFTER import -> approve links that submitted payment instead of creating a second one!
+  const imp4 = await req(
+    "/api/billing/reconciliation/import",
+    "POST",
+    {
+      fileName: "late-utr.csv",
+      rows: [
+        {
+          txnDate: "2026-12-15",
+          amountPaise: 100000,
+          direction: "credit",
+          narration: "UPI/444333222111/late@okicici/Late",
+          utr: "444333222111",
+          payerKey: "late@okicici",
+        },
+      ],
+    },
+    treasTok,
+  );
+  assert.equal(imp4.status, 201);
+  const lateSub = await req(
+    "/api/billing/payments",
+    "POST",
+    { amountPaise: 100000, method: "upi", utr: "444333222111" },
+    resTok,
+  );
+  assert.equal(lateSub.status, 201);
+  const lateSubId = (await lateSub.json()).payment.id;
+  const q4 = await (await req("/api/billing/reconciliation/queue", "GET", null, treasTok)).json();
+  const lateTxn = q4.transactions.find((t) => t.utr === "444333222111");
+  assert.equal(
+    (
+      await req(
+        `/api/billing/reconciliation/transactions/${lateTxn.id}/approve`,
+        "POST",
+        { flatId: "flat-101" },
+        chairTok,
+      )
+    ).status,
+    200,
+  );
+  const linkedLate = sqlite.prepare("SELECT matched_payment_id FROM bank_transactions WHERE id = ?").get(lateTxn.id);
+  assert.equal(linkedLate.matched_payment_id, lateSubId);
+
+  // D12: Shared/multi-flat payer (map owner102@okicici to flat-101 as well) -> no single high auto-suggest
+  sqlite
+    .prepare(
+      `INSERT INTO payer_mappings (id, society_id, payer_key, flat_id, confirmed_count, last_seen_at) VALUES (?, 'soc-a', 'owner102@okicici', 'flat-101', 3, ?)`,
+    )
+    .run("pm-shared", now);
+  const imp5 = await req(
+    "/api/billing/reconciliation/import",
+    "POST",
+    {
+      fileName: "shared.csv",
+      rows: [
+        {
+          txnDate: "2027-01-08",
+          amountPaise: 180000,
+          direction: "credit",
+          narration: "UPI/111222333999/owner102@okicici/Shared",
+          utr: "111222333999",
+          payerKey: "owner102@okicici",
+        },
+      ],
+    },
+    treasTok,
+  );
+  assert.equal(imp5.status, 201);
+  const q5 = await (await req("/api/billing/reconciliation/queue", "GET", null, treasTok)).json();
+  const sharedTxn = q5.transactions.find((t) => t.utr === "111222333999");
+  assert.equal(sharedTxn.matchStatus, "unmatched");
+  assert.deepEqual(JSON.parse(sharedTxn.candidateFlatsJson).sort(), ["flat-101", "flat-102"]);
+
+  // A3: Two concurrent ₹1,000 payments on a fresh ₹1,800 bill -> paidPaise = 180000, advancePaise = 20000!
+  sqlite.exec(`
+    INSERT INTO flats (id, society_id, flat_no, floor, type, area_sqft, advance_paise) VALUES ('flat-conc', 'soc-a', '301', 3, '2BHK', 900, 0);
+    INSERT INTO bills (id, society_id, flat_id, period, bill_no, total_paise, arrears_paise, interest_paise, paid_paise, due_date, status, created_by, created_at)
+    VALUES ('bill-conc', 'soc-a', 'flat-conc', '2026-12', '2026-12-301', 180000, 0, 0, 0, '2026-12-31', 'issued', 'u-chair', '${now}');
+  `);
+  const cPay1 = await req(
+    "/api/billing/payments",
+    "POST",
+    { flatId: "flat-conc", billId: "bill-conc", amountPaise: 100000, method: "upi", utr: "900000000001" },
+    chairTok,
+  );
+  const cPay2 = await req(
+    "/api/billing/payments",
+    "POST",
+    { flatId: "flat-conc", billId: "bill-conc", amountPaise: 100000, method: "upi", utr: "900000000002" },
+    chairTok,
+  );
+  const cId1 = (await cPay1.json()).payment.id;
+  const cId2 = (await cPay2.json()).payment.id;
+  await Promise.all([
+    req(`/api/billing/payments/${cId1}/verify`, "POST", { action: "verify" }, treasTok),
+    req(`/api/billing/payments/${cId2}/verify`, "POST", { action: "verify" }, treasTok),
+  ]);
+  const concBill = sqlite.prepare("SELECT paid_paise, status FROM bills WHERE id = 'bill-conc'").get();
+  const concFlat = sqlite.prepare("SELECT advance_paise FROM flats WHERE id = 'flat-conc'").get();
+  assert.equal(concBill.paid_paise, 180000);
+  assert.equal(concBill.status, "paid");
+  assert.equal(concFlat.advance_paise, 20000);
 
   try {
     unlinkSync(outFile);

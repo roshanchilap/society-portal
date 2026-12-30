@@ -636,7 +636,7 @@ export const payerMappings = sqliteTable(
     confirmedCount: integer("confirmed_count").notNull().default(1),
     lastSeenAt: text("last_seen_at").notNull(),
   },
-  (t) => [uniqueIndex("uq_payer_mapping").on(t.societyId, t.payerKey)],
+  (t) => [uniqueIndex("uq_payer_mapping_flat").on(t.societyId, t.payerKey, t.flatId)],
 );
 
 export const monthClosings = sqliteTable(

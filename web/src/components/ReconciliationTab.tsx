@@ -103,6 +103,8 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
     periodFrom: string;
     periodTo: string;
     skippedInvalid: number;
+    flaggedBothCrDr: number;
+    balanceWarnings: number;
   } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -175,29 +177,35 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
         method: "PUT",
         body: JSON.stringify({ mapping }),
       });
-      const { parsed, skippedInvalid } = await transformMappedRows(
-        society.id,
-        headers,
-        rawRows,
-        mapping,
-      );
+      const { parsed, skippedInvalid, flaggedBothCrDr, balanceWarnings } =
+        await transformMappedRows(society.id, headers, rawRows, mapping);
       if (parsed.length === 0) {
         toast.error("No valid transactions found with current column mapping");
         return;
       }
+      // Privacy: send hashes only to preview endpoint (never full statement rows)
       const res = await apiRequest<{
         rowsTotal: number;
         rowsNew: number;
         rowsDuplicate: number;
-        totalCreditPaise: number;
-        periodFrom: string;
-        periodTo: string;
       }>("/billing/reconciliation/preview", {
         method: "POST",
-        body: JSON.stringify({ rows: parsed }),
+        body: JSON.stringify({ hashes: parsed.map((r) => r.lineHash) }),
       });
+      const dates = parsed.map((r) => r.txnDate).sort();
+      const totalCreditPaise = parsed
+        .filter((r) => r.direction === "credit")
+        .reduce((s, r) => s + r.amountPaise, 0);
       setParsedRows(parsed);
-      setPreviewStats({ ...res, skippedInvalid });
+      setPreviewStats({
+        ...res,
+        totalCreditPaise,
+        periodFrom: dates[0] || "",
+        periodTo: dates[dates.length - 1] || "",
+        skippedInvalid,
+        flaggedBothCrDr,
+        balanceWarnings,
+      });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Preview failed");
     } finally {
@@ -265,9 +273,10 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
   }
 
   async function handleBulkApprove() {
-    const ids = readyToApprove.map((t) => t.id);
+    const ids = readyToApprove.map((txn) => txn.id);
+    setBusy(true);
     try {
-      const res = await apiRequest<{ approvedCount: number; skipped: Array<{ reason: string }> }>(
+      const res = await apiRequest<{ approvedCount: number; skipped: Array<{ id: string; reason: string }> }>(
         "/billing/reconciliation/bulk-approve",
         {
           method: "POST",
@@ -275,12 +284,18 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
         },
       );
       setBulkConfirmOpen(false);
-      toast.success(t("recon.toastApproved"));
+      if (res.approvedCount > 0) {
+        toast.success(`${t("recon.toastApproved")} (${res.approvedCount})`);
+      }
+      if (res.skipped.length > 0) {
+        toast.error(`${res.skipped.length} skipped: ${res.skipped[0].reason}`);
+      }
       await loadQueue();
-      onUpdated();
       onUpdated();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Bulk approve failed");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -359,9 +374,11 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                   <label className={labelCls}>{label}</label>
                   <select
                     value={mapping[key]}
-                    onChange={(e) =>
-                      setMapping((prev) => ({ ...prev, [key]: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setMapping((prev) => ({ ...prev, [key]: e.target.value }));
+                      setParsedRows(null);
+                      setPreviewStats(null);
+                    }}
                     className={inputCls}
                   >
                     <option value="">-- None --</option>
@@ -424,6 +441,12 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                 Duplicate skipped: {previewStats.rowsDuplicate}
                 {previewStats.skippedInvalid > 0
                   ? ` · Invalid skipped: ${previewStats.skippedInvalid}`
+                  : ""}
+                {previewStats.flaggedBothCrDr > 0
+                  ? ` · Both Cr+Dr flagged: ${previewStats.flaggedBothCrDr}`
+                  : ""}
+                {previewStats.balanceWarnings > 0
+                  ? ` · Balance warnings: ${previewStats.balanceWarnings}`
                   : ""}{" "}
                 · {formatCurrency(previewStats.totalCreditPaise, lang)}
               </p>
@@ -530,6 +553,11 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                         {formatCurrency(t.amountPaise, lang)}
                       </span>
                       <StatusBadge status={t.matchConfidence === "medium" ? "part_paid" : "issued"} />
+                      {t.ignoreReason === "utr_amount_mismatch" && (
+                        <span className="rounded-md bg-rose-50 px-2 py-0.5 font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                          UTR amount mismatch
+                        </span>
+                      )}
                       <span className="text-slate-400">{t.txnDate}</span>
                       {t.payerKey && <span className="text-indigo-600 dark:text-indigo-400">{t.payerKey}</span>}
                     </div>

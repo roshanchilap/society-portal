@@ -381,29 +381,43 @@ export async function verifyAndAllocatePayment(
   for (const bill of openBills) {
     if (remaining <= 0) break;
     const dueTotal = bill.totalPaise + bill.arrearsPaise + bill.interestPaise;
-    const unpaid = Math.max(0, dueTotal - bill.paidPaise);
-    if (unpaid <= 0) continue;
 
-    const alloc = Math.min(remaining, unpaid);
-    const newPaid = bill.paidPaise + alloc;
-    const newStatus = newPaid >= dueTotal ? "paid" : "part_paid";
+    // Retry up to 3 times if a concurrent payment updates this bill simultaneously
+    for (let attempt = 0; attempt < 3 && remaining > 0; attempt++) {
+      const [fresh] = await db
+        .select({ paidPaise: bills.paidPaise })
+        .from(bills)
+        .where(eq(bills.id, bill.id))
+        .limit(1);
+      if (!fresh) break;
+      const unpaid = Math.max(0, dueTotal - fresh.paidPaise);
+      if (unpaid <= 0) break;
 
-    ops.push(
-      db.insert(paymentAllocations).values({
-        id: newId(),
-        societyId: opts.societyId,
-        paymentId: opts.paymentId,
-        billId: bill.id,
-        amountPaise: alloc,
-      }),
-      db
+      const alloc = Math.min(remaining, unpaid);
+      const [updatedBill] = await db
         .update(bills)
-        .set({ paidPaise: newPaid, status: newStatus })
-        .where(eq(bills.id, bill.id)),
-    );
+        .set({
+          paidPaise: sql`${bills.paidPaise} + ${alloc}`,
+          status: sql`CASE WHEN ${bills.paidPaise} + ${alloc} >= ${dueTotal} THEN 'paid' ELSE 'part_paid' END`,
+        })
+        .where(and(eq(bills.id, bill.id), sql`${bills.paidPaise} + ${alloc} <= ${dueTotal}`))
+        .returning({ id: bills.id });
 
-    remaining -= alloc;
-    allocatedPaise += alloc;
+      if (updatedBill) {
+        ops.push(
+          db.insert(paymentAllocations).values({
+            id: newId(),
+            societyId: opts.societyId,
+            paymentId: opts.paymentId,
+            billId: bill.id,
+            amountPaise: alloc,
+          }),
+        );
+        remaining -= alloc;
+        allocatedPaise += alloc;
+        break;
+      }
+    }
   }
 
   if (remaining > 0) {

@@ -20,8 +20,51 @@ export interface ParsedBankRow {
   lineHash: string;
 }
 
-/** Parses CSV text handling quoted fields, embedded commas, and escaped quotes (""). */
-export function parseCsvMatrix(text: string): { headers: string[]; rows: string[][] } {
+const PLACEHOLDER_UTRS = new Set(["-", "--", "na", "n/a", "nil", "none", "null", "0"]);
+
+function detectDelimiter(sampleLines: string[]): string {
+  const candidates = [",", "\t", ";"];
+  let best = ",";
+  let bestScore = -1;
+  for (const delim of candidates) {
+    const score = sampleLines.reduce((sum, l) => sum + l.split(delim).length - 1, 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = delim;
+    }
+  }
+  return best;
+}
+
+function disambiguateHeaders(rawHeaders: string[]): string[] {
+  const seen = new Map<string, number>();
+  return rawHeaders.map((h, i) => {
+    const base = h.trim() || `Column ${i + 1}`;
+    const c = (seen.get(base.toLowerCase()) ?? 0) + 1;
+    seen.set(base.toLowerCase(), c);
+    return c === 1 ? base : `${base} (${c})`;
+  });
+}
+
+function looksLikeHeaderRow(row: string[]): boolean {
+  const joined = row.join(" ").toLowerCase();
+  return (
+    /date/.test(joined) &&
+    /(narration|description|particular|remark|detail|credit|debit|deposit|withdraw|amount|balance|utr|ref)/.test(
+      joined,
+    )
+  );
+}
+
+/** Parses CSV/TSV text handling BOM, delimiter detection, quoted fields, preamble rows & duplicate headers. */
+export function parseCsvMatrix(rawText: string): { headers: string[]; rows: string[][] } {
+  const text = rawText.replace(/^\uFEFF/, "");
+  const sampleLines = text
+    .split(/\r?\n/)
+    .slice(0, 15)
+    .filter((l) => l.trim().length > 0);
+  const delim = detectDelimiter(sampleLines);
+
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -41,7 +84,7 @@ export function parseCsvMatrix(text: string): { headers: string[]; rows: string[
     } else {
       if (ch === '"') {
         inQuotes = true;
-      } else if (ch === ",") {
+      } else if (ch === delim) {
         row.push(field.trim());
         field = "";
       } else if (ch === "\r" || ch === "\n") {
@@ -61,7 +104,20 @@ export function parseCsvMatrix(text: string): { headers: string[]; rows: string[
   }
 
   if (rows.length === 0) return { headers: [], rows: [] };
-  return { headers: rows[0], rows: rows.slice(1) };
+
+  // Find actual header row (skips bank statement preamble/account summary lines)
+  let headerIdx = 0;
+  for (let i = 0; i < Math.min(rows.length, 20); i++) {
+    if (rows[i].length >= 3 && looksLikeHeaderRow(rows[i])) {
+      headerIdx = i;
+      break;
+    }
+  }
+
+  return {
+    headers: disambiguateHeaders(rows[headerIdx]),
+    rows: rows.slice(headerIdx + 1),
+  };
 }
 
 export function autoDetectMapping(headers: string[]): CsvColumnMapping {
@@ -80,13 +136,28 @@ export function autoDetectMapping(headers: string[]): CsvColumnMapping {
   };
 }
 
+/** Parses Indian amount formats: ₹1,800.00, Rs.1800, 1800/-, (1,800), 1800 Cr/Dr. */
 export function parseIndianAmountPaise(raw: string): number {
   if (!raw) return 0;
-  const cleaned = raw.replace(/[₹,\s]/g, "").replace(/(cr|dr)$/i, "").trim();
+  let s = raw.trim();
+  if (!s || s === "-" || s === "--") return 0;
+
+  let isNeg = false;
+  if (/^\(.*\)$/.test(s)) {
+    isNeg = true;
+    s = s.slice(1, -1);
+  }
+  const cleaned = s
+    .replace(/^(rs\.?|inr|₹)\s*/i, "")
+    .replace(/\/-$/g, "")
+    .replace(/[₹,\s]/g, "")
+    .replace(/(cr|dr)$/i, "")
+    .trim();
   if (!cleaned || cleaned === "-" || cleaned === "--") return 0;
   const num = Number(cleaned);
   if (!Number.isFinite(num)) return 0;
-  return Math.round(num * 100);
+  const signed = isNeg ? -Math.abs(num) : num;
+  return Math.round(signed * 100);
 }
 
 const MONTHS: Record<string, string> = {
@@ -104,57 +175,68 @@ const MONTHS: Record<string, string> = {
   dec: "12",
 };
 
+function isValidCalendarDate(dateStr: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 export function parseBankDate(raw: string): string | null {
   const s = raw.trim();
   if (!s) return null;
 
-  // YYYY-MM-DD or YYYY/MM/DD
+  let candidate: string | null = null;
   let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
   if (m) {
-    return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
-  }
-
-  // DD/MM/YYYY or DD-MM-YYYY or DD/MM/YY
-  m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/);
-  if (m) {
+    candidate = `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+  } else if ((m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/))) {
     const year = m[3].length === 2 ? `20${m[3]}` : m[3];
-    return `${year}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
-  }
-
-  // DD Mon YYYY or DD-Mon-YYYY
-  m = s.match(/^(\d{1,2})[\s-]([a-zA-Z]{3})[\s-](\d{2,4})$/);
-  if (m) {
+    candidate = `${year}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  } else if ((m = s.match(/^(\d{1,2})[\s-]([a-zA-Z]{3})[\s-](\d{2,4})$/))) {
     const mon = MONTHS[m[2].toLowerCase()];
     if (!mon) return null;
     const year = m[3].length === 2 ? `20${m[3]}` : m[3];
-    return `${year}-${mon}-${m[1].padStart(2, "0")}`;
+    candidate = `${year}-${mon}-${m[1].padStart(2, "0")}`;
   }
 
-  return null;
+  return candidate && isValidCalendarDate(candidate) ? candidate : null;
 }
 
 export function extractUtrAndPayer(
   narration: string,
   explicitRef?: string,
 ): { utr: string | null; payerKey: string | null } {
-  let utr = explicitRef?.trim() || null;
+  const cleanedExplicit = (explicitRef ?? "").trim();
+  let utr: string | null =
+    cleanedExplicit && !PLACEHOLDER_UTRS.has(cleanedExplicit.toLowerCase()) ? cleanedExplicit : null;
+
+  // Reject short bare cheque numbers (<= 6 digits) when no explicit UTR prefix
+  if (utr && /^\d{1,6}$/.test(utr)) {
+    utr = null;
+  }
+
   if (!utr) {
     const upiMatch = narration.match(/\bUPI\/(?:CR|DR)?\/?(\d{9,16})\b/i);
     const impsMatch = narration.match(/\b(?:IMPS|NEFT|RTGS)[/\-\s]+([A-Z0-9]{8,22})\b/i);
     const digitsMatch = narration.match(/\b(\d{12})\b/);
-    utr = upiMatch?.[1] || impsMatch?.[1] || digitsMatch?.[1] || null;
+    const found = upiMatch?.[1] || impsMatch?.[1] || digitsMatch?.[1] || null;
+    utr = found && !PLACEHOLDER_UTRS.has(found.toLowerCase()) ? found : null;
   }
 
+  // Only extract UPI VPA as payer key (never bare 10-digit mobile contact numbers)
   let payerKey: string | null = null;
   const vpaMatch = narration.match(/\b([a-z0-9._-]+@[a-z0-9]+)\b/i);
   if (vpaMatch) {
     payerKey = vpaMatch[1].toLowerCase();
-  } else {
-    const mobMatch = narration.match(/\b([6-9]\d{9})\b/);
-    if (mobMatch) payerKey = mobMatch[1];
   }
 
   return { utr, payerKey };
+}
+
+function normalizeNarration(raw: string): string {
+  return raw.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 500);
 }
 
 async function sha256Hex(input: string): Promise<string> {
@@ -167,7 +249,12 @@ export async function transformMappedRows(
   headers: string[],
   rawRows: string[][],
   mapping: CsvColumnMapping,
-): Promise<{ parsed: ParsedBankRow[]; skippedInvalid: number }> {
+): Promise<{
+  parsed: ParsedBankRow[];
+  skippedInvalid: number;
+  flaggedBothCrDr: number;
+  balanceWarnings: number;
+}> {
   const idx = (col: string) => (col ? headers.indexOf(col) : -1);
   const dateIdx = idx(mapping.dateCol);
   const narrIdx = idx(mapping.narrationCol);
@@ -180,15 +267,23 @@ export async function transformMappedRows(
 
   const parsed: ParsedBankRow[] = [];
   let skippedInvalid = 0;
-  const dayCounter = new Map<string, number>();
+  let flaggedBothCrDr = 0;
+  let balanceWarnings = 0;
+  let prevBalancePaise: number | null = null;
+  const occCounter = new Map<string, number>();
 
   for (const row of rawRows) {
     const txnDate = dateIdx >= 0 ? parseBankDate(row[dateIdx] || "") : null;
-    const narration = narrIdx >= 0 ? (row[narrIdx] || "").trim() : "";
-    if (!txnDate || !narration) {
+    const rawNarr = narrIdx >= 0 ? (row[narrIdx] || "").trim() : "";
+    const explicitUtr = utrIdx >= 0 ? row[utrIdx] : undefined;
+    const { utr, payerKey } = extractUtrAndPayer(rawNarr, explicitUtr);
+
+    // Accept blank narration if valid UTR is present
+    if (!txnDate || (!rawNarr && !utr)) {
       skippedInvalid++;
       continue;
     }
+    const narration = rawNarr || `UTR ${utr}`;
 
     let amountPaise = 0;
     let direction: "credit" | "debit" = "credit";
@@ -196,21 +291,31 @@ export async function transformMappedRows(
     if (crIdx >= 0 || drIdx >= 0) {
       const cr = crIdx >= 0 ? parseIndianAmountPaise(row[crIdx] || "") : 0;
       const dr = drIdx >= 0 ? parseIndianAmountPaise(row[drIdx] || "") : 0;
-      if (cr > 0) {
+      if (cr > 0 && dr > 0) {
+        // Flag rows where both Credit and Debit are populated instead of silently picking Credit
+        flaggedBothCrDr++;
+        skippedInvalid++;
+        continue;
+      }
+      if (cr < 0) {
+        // Negative credit treated as reversal/debit
+        amountPaise = Math.abs(cr);
+        direction = "debit";
+      } else if (cr > 0) {
         amountPaise = cr;
         direction = "credit";
-      } else if (dr > 0) {
-        amountPaise = dr;
+      } else if (dr !== 0) {
+        amountPaise = Math.abs(dr);
         direction = "debit";
       }
     } else if (amtIdx >= 0) {
       const rawAmt = row[amtIdx] || "";
       const signedPaise = parseIndianAmountPaise(rawAmt);
       const flag = drCrIdx >= 0 ? (row[drCrIdx] || "").toLowerCase() : "";
-      if (signedPaise < 0 || flag.includes("dr") || /\bdr\b/i.test(rawAmt)) {
+      if (signedPaise < 0 || /\b(dr|debit|withdraw)/.test(flag) || /\bdr\b/i.test(rawAmt)) {
         direction = "debit";
         amountPaise = Math.abs(signedPaise);
-      } else {
+      } else if (/\b(cr|credit|deposit)/.test(flag) || /\bcr\b/i.test(rawAmt) || signedPaise > 0) {
         direction = "credit";
         amountPaise = Math.abs(signedPaise);
       }
@@ -221,15 +326,24 @@ export async function transformMappedRows(
       continue;
     }
 
-    const explicitUtr = utrIdx >= 0 ? row[utrIdx] : undefined;
-    const { utr, payerKey } = extractUtrAndPayer(narration, explicitUtr);
     const balanceStr = balIdx >= 0 ? (row[balIdx] || "").trim() : "";
+    if (balanceStr) {
+      const curBal = parseIndianAmountPaise(balanceStr);
+      if (prevBalancePaise !== null && curBal !== 0) {
+        const expected = direction === "credit" ? prevBalancePaise + amountPaise : prevBalancePaise - amountPaise;
+        if (Math.abs(expected - curBal) > 100) {
+          balanceWarnings++;
+        }
+      }
+      if (curBal !== 0) prevBalancePaise = curBal;
+    }
 
-    const baseKey = `${societyId}|${txnDate}|${amountPaise}|${direction}|${narration}|${balanceStr}`;
-    const occ = (dayCounter.get(baseKey) ?? 0) + 1;
-    dayCounter.set(baseKey, occ);
-
+    // Canonical hash matching server (independent of balance column, case, and whitespace)
+    const baseKey = `${societyId}|${txnDate}|${amountPaise}|${direction}|${(utr ?? "").toLowerCase()}|${normalizeNarration(narration)}`;
+    const occ = (occCounter.get(baseKey) ?? 0) + 1;
+    occCounter.set(baseKey, occ);
     const lineHash = await sha256Hex(`${baseKey}|${occ}`);
+
     parsed.push({
       txnDate,
       amountPaise,
@@ -242,5 +356,5 @@ export async function transformMappedRows(
     });
   }
 
-  return { parsed, skippedInvalid };
+  return { parsed, skippedInvalid, flaggedBothCrDr, balanceWarnings };
 }
