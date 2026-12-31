@@ -19,6 +19,7 @@ import {
   users,
 } from "../db/schema";
 import { writeAuditLog } from "../lib/audit";
+import { parseBankDetails, type BankDetails } from "../lib/billing";
 import { generateTempPassword, hashPassword } from "../lib/crypto";
 import { newId, nowIso } from "../lib/ids";
 import { buildPaginationMeta, parsePagination } from "../lib/pagination";
@@ -54,6 +55,7 @@ directoryRoutes.get("/society", async (c) => {
       city: societies.city,
       registrationNo: societies.registrationNo,
       upiId: societies.upiId,
+      settingsJson: societies.settingsJson,
       plan: societies.plan,
       status: societies.status,
     })
@@ -64,7 +66,8 @@ directoryRoutes.get("/society", async (c) => {
   if (!society) {
     return c.json({ error: "NOT_FOUND", message: "Society not found" }, 404);
   }
-  return c.json({ society });
+  const { settingsJson, ...publicSociety } = society;
+  return c.json({ society: { ...publicSociety, bankDetails: parseBankDetails(settingsJson) } });
 });
 
 directoryRoutes.patch("/society", requireRole("chairman"), async (c) => {
@@ -75,6 +78,7 @@ directoryRoutes.patch("/society", requireRole("chairman"), async (c) => {
     city?: string;
     registrationNo?: string;
     upiId?: string;
+    bankDetails?: Partial<BankDetails> | null;
   }>();
 
   if (body.name !== undefined && !body.name.trim()) {
@@ -90,6 +94,35 @@ directoryRoutes.patch("/society", requireRole("chairman"), async (c) => {
     updates.registrationNo = body.registrationNo.trim() || null;
   }
   if (body.upiId !== undefined) updates.upiId = body.upiId.trim() || null;
+  if (body.bankDetails !== undefined) {
+    const [existingSoc] = await db
+      .select({ settingsJson: societies.settingsJson })
+      .from(societies)
+      .where(eq(societies.id, auth.societyId))
+      .limit(1);
+    let parsedSettings: Record<string, unknown> = {};
+    try {
+      parsedSettings = JSON.parse(existingSoc?.settingsJson || "{}") as Record<string, unknown>;
+    } catch {
+      parsedSettings = {};
+    }
+    if (body.bankDetails === null) {
+      delete parsedSettings.bankDetails;
+    } else {
+      const nextBd: BankDetails = {
+        accountName: (body.bankDetails.accountName || "").trim(),
+        bankName: (body.bankDetails.bankName || "").trim(),
+        accountNo: (body.bankDetails.accountNo || "").trim(),
+        ifsc: (body.bankDetails.ifsc || "").trim().toUpperCase(),
+      };
+      if (nextBd.accountName || nextBd.bankName || nextBd.accountNo || nextBd.ifsc) {
+        parsedSettings.bankDetails = nextBd;
+      } else {
+        delete parsedSettings.bankDetails;
+      }
+    }
+    updates.settingsJson = JSON.stringify(parsedSettings);
+  }
 
   if (Object.keys(updates).length > 0) {
     await db.update(societies).set(updates).where(eq(societies.id, auth.societyId));
@@ -112,6 +145,7 @@ directoryRoutes.patch("/society", requireRole("chairman"), async (c) => {
       city: societies.city,
       registrationNo: societies.registrationNo,
       upiId: societies.upiId,
+      settingsJson: societies.settingsJson,
       plan: societies.plan,
       status: societies.status,
     })
@@ -119,7 +153,11 @@ directoryRoutes.patch("/society", requireRole("chairman"), async (c) => {
     .where(eq(societies.id, auth.societyId))
     .limit(1);
 
-  return c.json({ society: updated });
+  if (!updated) {
+    return c.json({ error: "NOT_FOUND", message: "Society not found" }, 404);
+  }
+  const { settingsJson: updatedSettingsJson, ...publicUpdated } = updated;
+  return c.json({ society: { ...publicUpdated, bankDetails: parseBankDetails(updatedSettingsJson) } });
 });
 
 /* ---------------- UTILITY & EMERGENCY CONTACTS ---------------- */

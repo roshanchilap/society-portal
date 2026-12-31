@@ -11,6 +11,7 @@ import {
   users,
 } from "../db/schema";
 import { writeAuditLog } from "../lib/audit";
+import { parseBankDetails } from "../lib/billing";
 import { hashPassword, sha256Hex, signJwt, verifyPassword } from "../lib/crypto";
 import { newId, nowIso } from "../lib/ids";
 import { INVALID_MOBILE_MSG, normalizeIndianMobile } from "../lib/phone";
@@ -289,6 +290,7 @@ authRoutes.post("/login", async (c) => {
       city: society.city,
       registrationNo: society.registrationNo,
       upiId: society.upiId,
+      bankDetails: parseBankDetails(society.settingsJson),
     },
     member: {
       role: member.role,
@@ -526,6 +528,7 @@ authRoutes.get("/me", requireAuth, async (c) => {
       city: societies.city,
       registrationNo: societies.registrationNo,
       upiId: societies.upiId,
+      settingsJson: societies.settingsJson,
     })
     .from(societies)
     .where(eq(societies.id, auth.societyId))
@@ -573,7 +576,18 @@ authRoutes.get("/me", requireAuth, async (c) => {
 
   return c.json({
     user,
-    society,
+    society: society
+      ? {
+          id: society.id,
+          slug: society.slug,
+          name: society.name,
+          address: society.address,
+          city: society.city,
+          registrationNo: society.registrationNo,
+          upiId: society.upiId,
+          bankDetails: parseBankDetails(society.settingsJson),
+        }
+      : null,
     member: {
       role: auth.role,
       flatId: auth.flatId,

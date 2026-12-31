@@ -18,6 +18,31 @@ import {
 import { writeAuditLog } from "./audit";
 import { newId, nowIso } from "./ids";
 
+export interface BankDetails {
+  accountName: string;
+  bankName: string;
+  accountNo: string;
+  ifsc: string;
+}
+
+export function parseBankDetails(settingsJson: string | null | undefined): BankDetails | null {
+  try {
+    const parsed = JSON.parse(settingsJson || "{}") as { bankDetails?: Partial<BankDetails> };
+    const bd = parsed.bankDetails;
+    if (!bd) return null;
+    const out: BankDetails = {
+      accountName: (bd.accountName || "").trim(),
+      bankName: (bd.bankName || "").trim(),
+      accountNo: (bd.accountNo || "").trim(),
+      ifsc: (bd.ifsc || "").trim().toUpperCase(),
+    };
+    if (!out.accountName && !out.bankName && !out.accountNo && !out.ifsc) return null;
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 export interface PenaltySettings {
   penaltyMode: "none" | "fixed_monthly" | "percent_monthly";
   lateFeePaise: number;

@@ -13,7 +13,7 @@ import { downloadCsv } from "../lib/csvExport";
 import { formatDateTime } from "../lib/format";
 import { digitsOnly10, normalizeIndianMobile } from "../lib/phone";
 import { useScrollLock } from "../lib/useScrollLock";
-import { COMMITTEE_ROLES, useAuthStore, type Role } from "../store/authStore";
+import { COMMITTEE_ROLES, useAuthStore, type BankDetails, type Role } from "../store/authStore";
 import { translateRole, useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 
@@ -39,6 +39,7 @@ interface SocietyInfo {
   city: string;
   registrationNo: string | null;
   upiId: string | null;
+  bankDetails?: BankDetails | null;
 }
 
 interface SupportTicket {
@@ -67,6 +68,10 @@ export default function CommitteePage() {
   const [sAddress, setSAddress] = useState("");
   const [sCity, setSCity] = useState("");
   const [sUpiId, setSUpiId] = useState("");
+  const [sAccountName, setSAccountName] = useState("");
+  const [sBankName, setSBankName] = useState("");
+  const [sAccountNo, setSAccountNo] = useState("");
+  const [sIfsc, setSIfsc] = useState("");
 
   const [members, setMembers] = useState<CommitteeMember[]>([]);
   const [allMembers, setAllMembers] = useState<CommitteeMember[]>([]);
@@ -210,6 +215,10 @@ export default function CommitteePage() {
     setSAddress(societyInfo.address || "");
     setSCity(societyInfo.city || "");
     setSUpiId(societyInfo.upiId || "");
+    setSAccountName(societyInfo.bankDetails?.accountName || "");
+    setSBankName(societyInfo.bankDetails?.bankName || "");
+    setSAccountNo(societyInfo.bankDetails?.accountNo || "");
+    setSIfsc(societyInfo.bankDetails?.ifsc || "");
     setShowEditSociety(true);
   }
 
@@ -224,6 +233,12 @@ export default function CommitteePage() {
           address: sAddress,
           city: sCity,
           upiId: sUpiId,
+          bankDetails: {
+            accountName: sAccountName,
+            bankName: sBankName,
+            accountNo: sAccountNo,
+            ifsc: sIfsc,
+          },
         }),
       });
       setSocietyInfo(res.society);
@@ -361,6 +376,28 @@ export default function CommitteePage() {
                     </span>
                   </p>
                 )}
+                {societyInfo.bankDetails &&
+                  (societyInfo.bankDetails.accountNo || societyInfo.bankDetails.bankName) && (
+                    <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      <Building2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {societyInfo.bankDetails.bankName && `${societyInfo.bankDetails.bankName} · `}
+                        {societyInfo.bankDetails.accountNo && (
+                          <code className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                            A/C {societyInfo.bankDetails.accountNo}
+                          </code>
+                        )}
+                        {societyInfo.bankDetails.ifsc && (
+                          <>
+                            {" · "}
+                            <code className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                              IFSC {societyInfo.bankDetails.ifsc}
+                            </code>
+                          </>
+                        )}
+                      </span>
+                    </p>
+                  )}
               </div>
             </div>
 
@@ -604,6 +641,49 @@ export default function CommitteePage() {
               placeholder="e.g. Navi Mumbai"
               className={inputCls}
             />
+          </div>
+          <div className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              {t("billing.bankTransferTitle")} (Optional)
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className={labelCls}>{t("billing.accountName")}</label>
+                <input
+                  value={sAccountName}
+                  onChange={(e) => setSAccountName(e.target.value)}
+                  placeholder="e.g. Sai Pooja CHS Ltd."
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>{t("billing.bankName")}</label>
+                <input
+                  value={sBankName}
+                  onChange={(e) => setSBankName(e.target.value)}
+                  placeholder="e.g. State Bank of India"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>{t("billing.accountNo")}</label>
+                <input
+                  value={sAccountNo}
+                  onChange={(e) => setSAccountNo(e.target.value)}
+                  placeholder="e.g. 12345678901"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>{t("billing.ifscCode")}</label>
+                <input
+                  value={sIfsc}
+                  onChange={(e) => setSIfsc(e.target.value.toUpperCase())}
+                  placeholder="e.g. SBIN0001234"
+                  className={inputCls}
+                />
+              </div>
+            </div>
           </div>
           <div className="flex justify-end gap-2 pt-1">
             <button

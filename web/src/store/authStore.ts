@@ -39,6 +39,13 @@ interface AuthUser {
   totpBackupCodesRemaining?: number;
 }
 
+export interface BankDetails {
+  accountName: string;
+  bankName: string;
+  accountNo: string;
+  ifsc: string;
+}
+
 interface AuthSociety {
   id: string;
   slug: string;
@@ -47,6 +54,7 @@ interface AuthSociety {
   city?: string;
   registrationNo?: string | null;
   upiId: string | null;
+  bankDetails?: BankDetails | null;
 }
 
 interface AuthState {

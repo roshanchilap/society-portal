@@ -132,6 +132,7 @@ export default function BillingPage() {
   const [loading, setLoading] = useState(true);
 
   const [utrByBill, setUtrByBill] = useState<Record<string, string>>({});
+  const [methodByBill, setMethodByBill] = useState<Record<string, "upi" | "bank" | "cheque">>({});
   const [amountByBill, setAmountByBill] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
@@ -241,9 +242,15 @@ export default function BillingPage() {
   }
 
   async function handleSubmitUtr(bill: Bill) {
-    const utr = (utrByBill[bill.id] || "").replace(/\D/g, "");
-    if (!/^\d{12}$/.test(utr)) {
+    const payMethod = methodByBill[bill.id] || "upi";
+    const rawRef = (utrByBill[bill.id] || "").trim();
+    const utr = payMethod === "upi" ? rawRef.replace(/\D/g, "") : rawRef.replace(/[^A-Za-z0-9-]/g, "");
+    if (payMethod === "upi" && !/^\d{12}$/.test(utr)) {
       toast.error(t("billing.toastEnterUtr"));
+      return;
+    }
+    if (payMethod !== "upi" && !/^[A-Za-z0-9-]{4,24}$/.test(utr)) {
+      toast.error(t("billing.toastEnterRef"));
       return;
     }
     const due = Math.max(
@@ -263,7 +270,7 @@ export default function BillingPage() {
           flatId: bill.flatId,
           billId: bill.id,
           amountPaise,
-          method: "upi",
+          method: payMethod,
           utr,
         }),
       });
@@ -456,6 +463,9 @@ export default function BillingPage() {
       `Amount Due: ₹${due.toLocaleString("en-IN")}`,
       `Due Date: ${bill.dueDate}`,
       society?.upiId ? `UPI ID: ${society.upiId}` : "",
+      society?.bankDetails?.accountNo
+        ? `Bank: ${[society.bankDetails.bankName, `A/C ${society.bankDetails.accountNo}`, society.bankDetails.ifsc ? `IFSC ${society.bankDetails.ifsc}` : ""].filter(Boolean).join(" | ")}`
+        : "",
     ]
       .filter(Boolean)
       .join("\n");
@@ -468,6 +478,9 @@ export default function BillingPage() {
       `Flat ${d.flatNo} has ${d.unpaidBillsCount} pending maintenance bill(s) (${d.periods.join(", ")}).`,
       `Total Due: ₹${(d.totalDuePaise / 100).toLocaleString("en-IN")}`,
       society?.upiId ? `Please pay via UPI: ${society.upiId}` : "",
+      society?.bankDetails?.accountNo
+        ? `Bank: ${[society.bankDetails.bankName, `A/C ${society.bankDetails.accountNo}`, society.bankDetails.ifsc ? `IFSC ${society.bankDetails.ifsc}` : ""].filter(Boolean).join(" | ")}`
+        : "",
     ]
       .filter(Boolean)
       .join("\n");
@@ -723,29 +736,78 @@ export default function BillingPage() {
             </div>
           )}
 
-          {!isCommittee && totalPendingPaise > 0 && society?.upiId && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-indigo-50 p-4 text-sm ring-1 ring-indigo-200 dark:bg-indigo-500/10 dark:ring-indigo-500/30">
-              <div className="min-w-0">
-                <p className="font-bold text-indigo-950 dark:text-indigo-200">
-                  {t("billing.payViaUpi", { amount: formatNumber(totalPendingPaise / 100, useLangStore.getState().lang) })}
-                </p>
-                <p className="mt-0.5 text-xs text-indigo-800 dark:text-indigo-300">
-                  {t("billing.upiInstructions", { upiId: society.upiId })}
-                </p>
+          {!isCommittee && totalPendingPaise > 0 && (society?.upiId || society?.bankDetails?.accountNo) && (
+            <div className="space-y-3 rounded-2xl bg-indigo-50 p-4 text-sm ring-1 ring-indigo-200 dark:bg-indigo-500/10 dark:ring-indigo-500/30">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-bold text-indigo-950 dark:text-indigo-200">
+                    {t("billing.payViaUpi", { amount: formatNumber(totalPendingPaise / 100, useLangStore.getState().lang) })}
+                  </p>
+                  {society?.upiId && (
+                    <p className="mt-0.5 text-xs text-indigo-800 dark:text-indigo-300">
+                      {t("billing.upiInstructions", { upiId: society.upiId })}
+                    </p>
+                  )}
+                </div>
+                {society?.upiId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(society.upiId || "");
+                      setCopiedUpi(true);
+                      toast.success(t("billing.upiCopied"));
+                      setTimeout(() => setCopiedUpi(false), 2000);
+                    }}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 sm:min-h-0"
+                  >
+                    {copiedUpi ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedUpi ? t("common.copied") : t("billing.copyUpi")}
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(society.upiId || "");
-                  setCopiedUpi(true);
-                  toast.success(t("billing.upiCopied"));
-                  setTimeout(() => setCopiedUpi(false), 2000);
-                }}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 sm:min-h-0"
-              >
-                {copiedUpi ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedUpi ? t("common.copied") : t("billing.copyUpi")}
-              </button>
+              {society?.bankDetails?.accountNo && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-indigo-200/70 pt-2.5 text-xs text-indigo-900 dark:border-indigo-500/30 dark:text-indigo-200">
+                  <div className="space-y-0.5">
+                    <p className="font-semibold">{t("billing.bankTransferTitle")}</p>
+                    <p className="text-indigo-800 dark:text-indigo-300">
+                      {[
+                        society.bankDetails.accountName,
+                        society.bankDetails.bankName,
+                        `${t("billing.accountNo")}: ${society.bankDetails.accountNo}`,
+                        society.bankDetails.ifsc ? `${t("billing.ifscCode")}: ${society.bankDetails.ifsc}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(society.bankDetails?.accountNo || "");
+                        toast.success(t("billing.accNoCopied"));
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white/80 px-2.5 py-1.5 font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-white dark:bg-indigo-500/20 dark:text-indigo-100 dark:ring-indigo-400/30"
+                    >
+                      <Copy className="h-3 w-3" />
+                      {t("billing.copyAccountNo")}
+                    </button>
+                    {society.bankDetails.ifsc && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(society.bankDetails?.ifsc || "");
+                          toast.success(t("billing.ifscCopied"));
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white/80 px-2.5 py-1.5 font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-white dark:bg-indigo-500/20 dark:text-indigo-100 dark:ring-indigo-400/30"
+                      >
+                        <Copy className="h-3 w-3" />
+                        {t("billing.copyIfsc")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -910,7 +972,25 @@ export default function BillingPage() {
 
                       {canPay && (
                         <div className="space-y-2">
-                          <div className="grid grid-cols-[96px_1fr] gap-2">
+                          <div className="grid grid-cols-[1fr_96px] gap-2">
+                            <select
+                              value={methodByBill[b.id] || "upi"}
+                              onChange={(e) => {
+                                const nextM = e.target.value as "upi" | "bank" | "cheque";
+                                setMethodByBill((prev) => ({ ...prev, [b.id]: nextM }));
+                                if (nextM === "upi") {
+                                  setUtrByBill((prev) => ({
+                                    ...prev,
+                                    [b.id]: (prev[b.id] || "").replace(/\D/g, "").slice(0, 12),
+                                  }));
+                                }
+                              }}
+                              className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                            >
+                              <option value="upi">{t("billing.methodUpi")}</option>
+                              <option value="bank">{t("billing.methodBank")}</option>
+                              <option value="cheque">{t("billing.methodCheque")}</option>
+                            </select>
                             <input
                               type="number"
                               min="1"
@@ -923,20 +1003,27 @@ export default function BillingPage() {
                               placeholder={t("billing.amountPlaceholder")}
                               className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                             />
-                            <input
-                              inputMode="numeric"
-                              maxLength={12}
-                              value={utrByBill[b.id] || ""}
-                              onChange={(e) =>
-                                setUtrByBill((prev) => ({
-                                  ...prev,
-                                  [b.id]: e.target.value.replace(/\D/g, "").slice(0, 12),
-                                }))
-                              }
-                              placeholder={t("billing.utrPlaceholder")}
-                              className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-500"
-                            />
                           </div>
+                          <input
+                            inputMode={(methodByBill[b.id] || "upi") === "upi" ? "numeric" : "text"}
+                            maxLength={(methodByBill[b.id] || "upi") === "upi" ? 12 : 24}
+                            value={utrByBill[b.id] || ""}
+                            onChange={(e) => {
+                              const isUpi = (methodByBill[b.id] || "upi") === "upi";
+                              setUtrByBill((prev) => ({
+                                ...prev,
+                                [b.id]: isUpi
+                                  ? e.target.value.replace(/\D/g, "").slice(0, 12)
+                                  : e.target.value.replace(/[^A-Za-z0-9-]/g, "").slice(0, 24),
+                              }));
+                            }}
+                            placeholder={
+                              (methodByBill[b.id] || "upi") === "upi"
+                                ? t("billing.utrPlaceholder")
+                                : t("billing.refPlaceholder")
+                            }
+                            className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-500"
+                          />
                           <button
                             onClick={() => handleSubmitUtr(b)}
                             className="w-full rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
@@ -1054,6 +1141,24 @@ export default function BillingPage() {
                           <td className="whitespace-nowrap px-3 py-3">
                             {canPay ? (
                               <div className="flex items-center gap-1.5">
+                                <select
+                                  value={methodByBill[b.id] || "upi"}
+                                  onChange={(e) => {
+                                    const nextM = e.target.value as "upi" | "bank" | "cheque";
+                                    setMethodByBill((prev) => ({ ...prev, [b.id]: nextM }));
+                                    if (nextM === "upi") {
+                                      setUtrByBill((prev) => ({
+                                        ...prev,
+                                        [b.id]: (prev[b.id] || "").replace(/\D/g, "").slice(0, 12),
+                                      }));
+                                    }
+                                  }}
+                                  className="w-20 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                                >
+                                  <option value="upi">{t("billing.methodUpi")}</option>
+                                  <option value="bank">{t("billing.methodBank")}</option>
+                                  <option value="cheque">{t("billing.methodCheque")}</option>
+                                </select>
                                 <input
                                   type="number"
                                   min="1"
@@ -1066,17 +1171,24 @@ export default function BillingPage() {
                                   className="w-16 rounded-lg border border-slate-300 bg-transparent px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700"
                                 />
                                 <input
-                                  inputMode="numeric"
-                                  maxLength={12}
+                                  inputMode={(methodByBill[b.id] || "upi") === "upi" ? "numeric" : "text"}
+                                  maxLength={(methodByBill[b.id] || "upi") === "upi" ? 12 : 24}
                                   value={utrByBill[b.id] || ""}
-                                  onChange={(e) =>
+                                  onChange={(e) => {
+                                    const isUpi = (methodByBill[b.id] || "upi") === "upi";
                                     setUtrByBill((prev) => ({
                                       ...prev,
-                                      [b.id]: e.target.value.replace(/\D/g, "").slice(0, 12),
-                                    }))
+                                      [b.id]: isUpi
+                                        ? e.target.value.replace(/\D/g, "").slice(0, 12)
+                                        : e.target.value.replace(/[^A-Za-z0-9-]/g, "").slice(0, 24),
+                                    }));
+                                  }}
+                                  placeholder={
+                                    (methodByBill[b.id] || "upi") === "upi"
+                                      ? t("billing.utrPlaceholder")
+                                      : t("billing.refPlaceholder")
                                   }
-                                  placeholder={t("billing.utrPlaceholder")}
-                                  className="w-24 rounded-lg border border-slate-300 bg-transparent px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700"
+                                  className="w-28 rounded-lg border border-slate-300 bg-transparent px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700"
                                 />
                                 <button
                                   onClick={() => handleSubmitUtr(b)}

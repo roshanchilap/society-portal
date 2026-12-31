@@ -28,6 +28,7 @@ import {
   getIstToday,
   getLastDayOfMonth,
   isPeriodClosed,
+  parseBankDetails,
   parseSocietySettings,
   verifyAndAllocatePayment,
 } from "../lib/billing";
@@ -93,9 +94,15 @@ billingRoutes.put("/settings", requireRole("chairman", "treasurer", "secretary")
         : current.autoBillingEnabled,
   };
 
+  const existingBankDetails = parseBankDetails(society?.settingsJson);
+  const updatedWithBank = {
+    ...updated,
+    ...(existingBankDetails ? { bankDetails: existingBankDetails } : {}),
+  };
+
   await db
     .update(societies)
-    .set({ settingsJson: JSON.stringify(updated) })
+    .set({ settingsJson: JSON.stringify(updatedWithBank) })
     .where(eq(societies.id, auth.societyId));
 
   await writeAuditLog(db, {
