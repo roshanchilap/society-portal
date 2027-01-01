@@ -16,14 +16,13 @@ import {
   Search,
   Settings2,
   Users,
-  X,
   XCircle,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { apiRequest } from "../api/client";
-import { uploadCompressedImage } from "../lib/compressImage";
 import { downloadCsv } from "../lib/csvExport";
 import Modal from "../components/Modal";
+import ImageUploadField from "../components/ImageUploadField";
 import MonthCloseTab from "../components/MonthCloseTab";
 import PaidReportModal from "../components/PaidReportModal";
 import { Pagination, type PaginationMeta } from "../components/Pagination";
@@ -136,12 +135,12 @@ export default function BillingPage() {
   const [payPagination, setPayPagination] = useState<PaginationMeta | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const [utrByBill, setUtrByBill] = useState<Record<string, string>>({});
-  const [methodByBill, setMethodByBill] = useState<Record<string, "upi" | "bank" | "cheque">>({});
-  const [amountByBill, setAmountByBill] = useState<Record<string, string>>({});
-  const [proofByBill, setProofByBill] = useState<Record<string, string>>({});
-  const [proofSizeByBill, setProofSizeByBill] = useState<Record<string, string>>({});
-  const [uploadingProofBillId, setUploadingProofBillId] = useState<string | null>(null);
+  const [payTarget, setPayTarget] = useState<Bill | null>(null);
+  const [payMethod, setPayMethod] = useState<"upi" | "bank" | "cheque">("upi");
+  const [payAmount, setPayAmount] = useState("");
+  const [payUtr, setPayUtr] = useState("");
+  const [payProofKey, setPayProofKey] = useState<string | null>(null);
+  const [submittingPay, setSubmittingPay] = useState(false);
   const [proofPreview, setProofPreview] = useState<Payment | null>(null);
   const [message, setMessage] = useState("");
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
@@ -250,30 +249,24 @@ export default function BillingPage() {
     }
   }
 
-  async function handleProofUpload(billId: string, file: File | undefined) {
-    if (!file) return;
-    setUploadingProofBillId(billId);
-    try {
-      const res = await uploadCompressedImage(file, "payments");
-      setProofByBill((prev) => ({ ...prev, [billId]: res.key }));
-      setProofSizeByBill((prev) => ({
-        ...prev,
-        [billId]: `${Math.round(res.compressedBytes / 1024)} KB`,
-      }));
-      toast.success(t("billing.proofUploaded"));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
-    } finally {
-      setUploadingProofBillId(null);
-    }
+  function openPayModal(bill: Bill) {
+    const due = Math.max(
+      0,
+      bill.totalPaise + bill.arrearsPaise + bill.interestPaise - bill.paidPaise,
+    );
+    setPayTarget(bill);
+    setPayMethod("upi");
+    setPayAmount(String(Math.round(due / 100)));
+    setPayUtr("");
+    setPayProofKey(null);
   }
 
-  async function handleSubmitUtr(bill: Bill) {
-    const payMethod = methodByBill[bill.id] || "upi";
-    const rawRef = (utrByBill[bill.id] || "").trim();
+  async function handleSubmitPayment(e: FormEvent) {
+    e.preventDefault();
+    if (!payTarget || submittingPay) return;
+    const rawRef = payUtr.trim();
     const utr = payMethod === "upi" ? rawRef.replace(/\D/g, "") : rawRef.replace(/[^A-Za-z0-9-]/g, "");
-    const proofKey = proofByBill[bill.id] || null;
-    if (!utr && !proofKey) {
+    if (!utr && !payProofKey) {
       toast.error(payMethod === "upi" ? t("billing.toastEnterUtrOrProof") : t("billing.toastEnterRef"));
       return;
     }
@@ -287,44 +280,39 @@ export default function BillingPage() {
     }
     const due = Math.max(
       0,
-      bill.totalPaise + bill.arrearsPaise + bill.interestPaise - bill.paidPaise,
+      payTarget.totalPaise + payTarget.arrearsPaise + payTarget.interestPaise - payTarget.paidPaise,
     );
-    const customRupees = amountByBill[bill.id]?.trim();
+    const customRupees = payAmount.trim();
     const amountPaise = customRupees ? Math.round(Number(customRupees) * 100) : due;
     if (!Number.isFinite(amountPaise) || amountPaise <= 0) {
       toast.error(t("billing.toastInvalidAmount"));
       return;
     }
+    setSubmittingPay(true);
     try {
       const res = await apiRequest<{ payment: Payment }>("/billing/payments", {
         method: "POST",
         body: JSON.stringify({
-          flatId: bill.flatId,
-          billId: bill.id,
+          flatId: payTarget.flatId,
+          billId: payTarget.id,
           amountPaise,
           method: payMethod,
           ...(utr ? { utr } : {}),
-          ...(proofKey ? { proofKey } : {}),
+          ...(payProofKey ? { proofKey: payProofKey } : {}),
         }),
       });
-      setPayments((prev) => [{ ...res.payment, flatNo: bill.flatNo }, ...prev]);
+      setPayments((prev) => [{ ...res.payment, flatNo: payTarget.flatNo }, ...prev]);
       setPayPage(1);
       toast.success(t("billing.toastUtrSubmitted"));
-      setUtrByBill((prev) => ({ ...prev, [bill.id]: "" }));
-      setAmountByBill((prev) => ({ ...prev, [bill.id]: "" }));
-      setProofByBill((prev) => {
-        const next = { ...prev };
-        delete next[bill.id];
-        return next;
-      });
-      setProofSizeByBill((prev) => {
-        const next = { ...prev };
-        delete next[bill.id];
-        return next;
-      });
+      setPayTarget(null);
+      setPayUtr("");
+      setPayAmount("");
+      setPayProofKey(null);
       await Promise.all([loadAll(), loadPayments(1)]);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
+    } finally {
+      setSubmittingPay(false);
     }
   }
 
@@ -1015,100 +1003,13 @@ export default function BillingPage() {
 
                       {canPay && (
                         <div className="space-y-2">
-                          <div className="grid grid-cols-[1fr_96px] gap-2">
-                            <select
-                              value={methodByBill[b.id] || "upi"}
-                              onChange={(e) => {
-                                const nextM = e.target.value as "upi" | "bank" | "cheque";
-                                setMethodByBill((prev) => ({ ...prev, [b.id]: nextM }));
-                                if (nextM === "upi") {
-                                  setUtrByBill((prev) => ({
-                                    ...prev,
-                                    [b.id]: (prev[b.id] || "").replace(/\D/g, "").slice(0, 12),
-                                  }));
-                                }
-                              }}
-                              className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                            >
-                              <option value="upi">{t("billing.methodUpi")}</option>
-                              <option value="bank">{t("billing.methodBank")}</option>
-                              <option value="cheque">{t("billing.methodCheque")}</option>
-                            </select>
-                            <input
-                              type="number"
-                              min="1"
-                              step="1"
-                              value={amountByBill[b.id] ?? String(Math.round(due / 100))}
-                              onChange={(e) =>
-                                setAmountByBill((prev) => ({ ...prev, [b.id]: e.target.value }))
-                              }
-                              aria-label={t("billing.amountPlaceholder")}
-                              placeholder={t("billing.amountPlaceholder")}
-                              className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                            />
-                          </div>
-                          <input
-                            inputMode={(methodByBill[b.id] || "upi") === "upi" ? "numeric" : "text"}
-                            maxLength={(methodByBill[b.id] || "upi") === "upi" ? 12 : 24}
-                            value={utrByBill[b.id] || ""}
-                            onChange={(e) => {
-                              const isUpi = (methodByBill[b.id] || "upi") === "upi";
-                              setUtrByBill((prev) => ({
-                                ...prev,
-                                [b.id]: isUpi
-                                  ? e.target.value.replace(/\D/g, "").slice(0, 12)
-                                  : e.target.value.replace(/[^A-Za-z0-9-]/g, "").slice(0, 24),
-                              }));
-                            }}
-                            placeholder={
-                              (methodByBill[b.id] || "upi") === "upi"
-                                ? t("billing.utrPlaceholder")
-                                : t("billing.refPlaceholder")
-                            }
-                            className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-500"
-                          />
-                          <div className="flex flex-wrap items-center gap-2">
-                            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">
-                              <ImagePlus className="h-3.5 w-3.5" />
-                              {uploadingProofBillId === b.id
-                                ? t("billing.uploadingProof")
-                                : proofByBill[b.id]
-                                  ? `${t("billing.proofUploaded")} (${proofSizeByBill[b.id] || ""})`
-                                  : `${t("billing.attachProof")} (Optional)`}
-                              <input
-                                type="file"
-                                accept="image/jpeg,image/png,image/webp"
-                                className="hidden"
-                                disabled={uploadingProofBillId === b.id}
-                                onChange={(e) => {
-                                  void handleProofUpload(b.id, e.target.files?.[0]);
-                                  e.target.value = "";
-                                }}
-                              />
-                            </label>
-                            {proofByBill[b.id] && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setProofByBill((prev) => {
-                                    const next = { ...prev };
-                                    delete next[b.id];
-                                    return next;
-                                  })
-                                }
-                                className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10"
-                                aria-label="Remove screenshot"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </div>
                           <button
-                            disabled={uploadingProofBillId === b.id}
-                            onClick={() => handleSubmitUtr(b)}
-                            className="w-full rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                            type="button"
+                            onClick={() => openPayModal(b)}
+                            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                           >
-                            {t("common.submit")}
+                            <CreditCard className="h-4 w-4" />
+                            {t("billing.payBtn")} · {formatCurrency(due, useLangStore.getState().lang)}
                           </button>
 
                           {isCommittee && (
@@ -1167,9 +1068,8 @@ export default function BillingPage() {
                     <tr>
                       <th className="whitespace-nowrap px-4 py-3">{t("billing.colFlatMonth")}</th>
                       <th className="whitespace-nowrap px-4 py-3">{t("billing.colBreakdown")}</th>
-                      <th className="whitespace-nowrap px-4 py-3">{t("billing.colTotalDue")}</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-right">{t("billing.colTotalDue")}</th>
                       <th className="whitespace-nowrap px-4 py-3">{t("common.status")}</th>
-                      <th className="whitespace-nowrap px-4 py-3">{t("billing.colSubmitUtr")}</th>
                       <th className="whitespace-nowrap px-4 py-3 text-right">{t("common.actions")}</th>
                     </tr>
                   </thead>
@@ -1178,13 +1078,14 @@ export default function BillingPage() {
                       const grandTotal = b.totalPaise + b.arrearsPaise + b.interestPaise;
                       const due = Math.max(0, grandTotal - b.paidPaise);
                       const canPay = !isTenant && b.status !== "rolled_over" && b.status !== "paid" && due > 0;
-                      const monthLabel = formatPeriodLabel(b.period);
+                      const activeLang = useLangStore.getState().lang;
+                      const monthLabel = formatPeriod(b.period, activeLang);
                       return (
                         <tr
                           key={b.id}
                           className="transition hover:bg-slate-50/70 dark:hover:bg-slate-800/50"
                         >
-                          <td className="whitespace-nowrap px-3 py-3">
+                          <td className="whitespace-nowrap px-4 py-3.5">
                             <div className="font-semibold text-slate-900 dark:text-white">
                               {b.flatNo}
                             </div>
@@ -1192,129 +1093,50 @@ export default function BillingPage() {
                               {monthLabel}
                             </div>
                           </td>
-                          <td className="px-3 py-3 text-xs text-slate-600 dark:text-slate-300">
-                            <div>{t("billing.base")}: {formatCurrency(b.totalPaise, useLangStore.getState().lang)}</div>
-                            {(b.arrearsPaise > 0 || b.interestPaise > 0 || (b.advanceAppliedPaise ?? 0) > 0) && (
-                              <div className="mt-0.5 flex flex-wrap gap-x-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                                {b.arrearsPaise > 0 && (
-                                  <span>{t("billing.arrears")} {formatCurrency(b.arrearsPaise, useLangStore.getState().lang)}</span>
-                                )}
-                                {b.interestPaise > 0 && (
-                                  <span className="font-semibold text-rose-600 dark:text-rose-400">
-                                    + {formatCurrency(b.interestPaise, useLangStore.getState().lang)} {t("billing.penalty")}
-                                  </span>
-                                )}
-                                {(b.advanceAppliedPaise ?? 0) > 0 && (
-                                  <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                                    · {t("billing.advanceAdjusted")} -{formatCurrency(b.advanceAppliedPaise ?? 0, useLangStore.getState().lang)}
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                          <td className="px-4 py-3.5">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums">
+                              <span className="text-slate-700 dark:text-slate-200">
+                                {t("billing.base")} {formatCurrency(b.totalPaise, activeLang)}
+                              </span>
+                              {b.arrearsPaise > 0 && (
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  · {t("billing.arrears")} +{formatCurrency(b.arrearsPaise, activeLang)}
+                                </span>
+                              )}
+                              {b.interestPaise > 0 && (
+                                <span className="font-medium text-rose-600 dark:text-rose-400">
+                                  · {t("billing.penalty")} +{formatCurrency(b.interestPaise, activeLang)}
+                                </span>
+                              )}
+                              {(b.advanceAppliedPaise ?? 0) > 0 && (
+                                <span className="font-medium text-indigo-600 dark:text-indigo-400">
+                                  · {t("billing.advanceAdjusted")} −{formatCurrency(b.advanceAppliedPaise ?? 0, activeLang)}
+                                </span>
+                              )}
+                              {b.paidPaise > 0 && (
+                                <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                                  · {t("status.paid")} −{formatCurrency(b.paidPaise, activeLang)}
+                                </span>
+                              )}
+                            </div>
                           </td>
-                          <td className="whitespace-nowrap px-3 py-3 font-semibold text-slate-900 dark:text-white">
-                            {formatCurrency(due, useLangStore.getState().lang)}
+                          <td className="whitespace-nowrap px-4 py-3.5 text-right text-sm font-bold tabular-nums text-slate-900 dark:text-white">
+                            {formatCurrency(due, activeLang)}
                           </td>
-                          <td className="whitespace-nowrap px-3 py-3">
+                          <td className="whitespace-nowrap px-4 py-3.5">
                             <StatusBadge status={b.status} />
                           </td>
-                          <td className="whitespace-nowrap px-3 py-3">
+                          <td className="whitespace-nowrap px-4 py-3.5 text-right">
                             {canPay ? (
-                              <div className="flex items-center gap-1.5">
-                                <select
-                                  value={methodByBill[b.id] || "upi"}
-                                  onChange={(e) => {
-                                    const nextM = e.target.value as "upi" | "bank" | "cheque";
-                                    setMethodByBill((prev) => ({ ...prev, [b.id]: nextM }));
-                                    if (nextM === "upi") {
-                                      setUtrByBill((prev) => ({
-                                        ...prev,
-                                        [b.id]: (prev[b.id] || "").replace(/\D/g, "").slice(0, 12),
-                                      }));
-                                    }
-                                  }}
-                                  className="w-20 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                                >
-                                  <option value="upi">{t("billing.methodUpi")}</option>
-                                  <option value="bank">{t("billing.methodBank")}</option>
-                                  <option value="cheque">{t("billing.methodCheque")}</option>
-                                </select>
-                                <input
-                                  type="number"
-                                  min="1"
-                                  step="1"
-                                  value={amountByBill[b.id] ?? String(Math.round(due / 100))}
-                                  onChange={(e) =>
-                                    setAmountByBill((prev) => ({ ...prev, [b.id]: e.target.value }))
-                                  }
-                                  aria-label={t("billing.amountPlaceholder")}
-                                  className="w-16 rounded-lg border border-slate-300 bg-transparent px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700"
-                                />
-                                <input
-                                  inputMode={(methodByBill[b.id] || "upi") === "upi" ? "numeric" : "text"}
-                                  maxLength={(methodByBill[b.id] || "upi") === "upi" ? 12 : 24}
-                                  value={utrByBill[b.id] || ""}
-                                  onChange={(e) => {
-                                    const isUpi = (methodByBill[b.id] || "upi") === "upi";
-                                    setUtrByBill((prev) => ({
-                                      ...prev,
-                                      [b.id]: isUpi
-                                        ? e.target.value.replace(/\D/g, "").slice(0, 12)
-                                        : e.target.value.replace(/[^A-Za-z0-9-]/g, "").slice(0, 24),
-                                    }));
-                                  }}
-                                  placeholder={
-                                    (methodByBill[b.id] || "upi") === "upi"
-                                      ? t("billing.utrPlaceholder")
-                                      : t("billing.refPlaceholder")
-                                  }
-                                  className="w-28 rounded-lg border border-slate-300 bg-transparent px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700"
-                                />
-                                <label
-                                  className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold ${
-                                    proofByBill[b.id]
-                                      ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:ring-indigo-500/30"
-                                      : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-                                  }`}
-                                  title={
-                                    proofByBill[b.id]
-                                      ? `${t("billing.proofUploaded")} (${proofSizeByBill[b.id] || ""})`
-                                      : t("billing.attachProof")
-                                  }
-                                >
-                                  <ImagePlus className="h-3.5 w-3.5" />
-                                  <input
-                                    type="file"
-                                    accept="image/jpeg,image/png,image/webp"
-                                    className="hidden"
-                                    disabled={uploadingProofBillId === b.id}
-                                    onChange={(e) => {
-                                      void handleProofUpload(b.id, e.target.files?.[0]);
-                                      e.target.value = "";
-                                    }}
-                                  />
-                                </label>
+                              <div className="inline-flex flex-nowrap items-center justify-end gap-1.5">
                                 <button
-                                  disabled={uploadingProofBillId === b.id}
-                                  onClick={() => handleSubmitUtr(b)}
-                                  className="whitespace-nowrap rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                  type="button"
+                                  onClick={() => openPayModal(b)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                                 >
-                                  {t("common.submit")}
+                                  <CreditCard className="h-3.5 w-3.5" />
+                                  {t("billing.payBtn")}
                                 </button>
-                              </div>
-                            ) : (
-                              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                                {b.status === "rolled_over"
-                                  ? t("billing.carriedForward")
-                                  : isTenant && b.status !== "paid"
-                                    ? t("role.owner")
-                                    : t("status.paid")}
-                              </span>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-3 text-right">
-                            {canPay && (
-                              <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                                 {canManageBilling && (
                                   <>
                                     {b.interestPaise === 0 && (
@@ -1323,7 +1145,7 @@ export default function BillingPage() {
                                         onClick={() =>
                                           handleAddPenalty(b, Number(lateFeeRupees || 100))
                                         }
-                                        className="whitespace-nowrap rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:bg-rose-500/15 dark:text-rose-300"
+                                        className="whitespace-nowrap rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:bg-rose-500/15 dark:text-rose-300"
                                         title={t("billing.addPenaltyBtn")}
                                       >
                                         +₹{lateFeeRupees || 100}
@@ -1340,10 +1162,10 @@ export default function BillingPage() {
                                             ),
                                           )
                                         }
-                                        className="whitespace-nowrap rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                                        className="whitespace-nowrap rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
                                         title={t("billing.waiveTitle")}
                                       >
-                                        -₹{Math.min(b.interestPaise / 100, Number(lateFeeRupees || 100))}
+                                        −₹{Math.min(b.interestPaise / 100, Number(lateFeeRupees || 100))}
                                       </button>
                                     )}
                                   </>
@@ -1357,6 +1179,14 @@ export default function BillingPage() {
                                   <MessageCircle className="h-4 w-4" />
                                 </button>
                               </div>
+                            ) : (
+                              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                                {b.status === "rolled_over"
+                                  ? t("billing.carriedForward")
+                                  : isTenant && b.status !== "paid"
+                                    ? t("role.owner")
+                                    : t("status.paid")}
+                              </span>
                             )}
                           </td>
                         </tr>
@@ -1929,6 +1759,142 @@ export default function BillingPage() {
               className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700"
             >
               {t("billing.reverseConfirm")}
+            </button>
+          </div>
+        </form>
+      </Modal>
+      <Modal
+        open={Boolean(payTarget)}
+        onClose={() => !submittingPay && setPayTarget(null)}
+        title={t("billing.payModalTitle")}
+        subtitle={
+          payTarget
+            ? `${t("common.flat")} ${payTarget.flatNo} · ${formatPeriod(payTarget.period, useLangStore.getState().lang)} · ${formatCurrency(Math.max(0, payTarget.totalPaise + payTarget.arrearsPaise + payTarget.interestPaise - payTarget.paidPaise), useLangStore.getState().lang)}`
+            : ""
+        }
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleSubmitPayment} className="space-y-4">
+          {(society?.upiId || society?.bankDetails?.accountNo) && (
+            <div className="space-y-2 rounded-xl bg-indigo-50 p-3 text-xs text-indigo-900 ring-1 ring-indigo-200 dark:bg-indigo-500/10 dark:text-indigo-200 dark:ring-indigo-500/30">
+              {society.upiId && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate">
+                    UPI: <code className="font-mono font-semibold">{society.upiId}</code>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(society.upiId || "");
+                      toast.success(t("billing.upiCopied"));
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2 py-1 font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100/50 dark:bg-indigo-500/20 dark:text-indigo-100 dark:ring-indigo-400/30"
+                  >
+                    <Copy className="h-3 w-3" />
+                    Copy
+                  </button>
+                </div>
+              )}
+              {society.bankDetails?.accountNo && (
+                <div className="flex items-center justify-between gap-2 border-t border-indigo-200/70 pt-2 dark:border-indigo-500/30">
+                  <div className="min-w-0 truncate">
+                    {society.bankDetails.bankName ? `${society.bankDetails.bankName} · ` : ""}
+                    A/C <code className="font-mono font-semibold">{society.bankDetails.accountNo}</code>
+                    {society.bankDetails.ifsc ? ` · ${society.bankDetails.ifsc}` : ""}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(society.bankDetails?.accountNo || "");
+                      toast.success(t("billing.accNoCopied"));
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2 py-1 font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100/50 dark:bg-indigo-500/20 dark:text-indigo-100 dark:ring-indigo-400/30"
+                  >
+                    <Copy className="h-3 w-3" />
+                    Copy
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className={labelCls}>Method</label>
+              <select
+                value={payMethod}
+                onChange={(e) => {
+                  const nextM = e.target.value as "upi" | "bank" | "cheque";
+                  setPayMethod(nextM);
+                  if (nextM === "upi") {
+                    setPayUtr((prev) => prev.replace(/\D/g, "").slice(0, 12));
+                  }
+                }}
+                className={inputCls}
+              >
+                <option value="upi">{t("billing.methodUpi")}</option>
+                <option value="bank">{t("billing.methodBank")}</option>
+                <option value="cheque">{t("billing.methodCheque")}</option>
+              </select>
+            </div>
+            <div>
+              <label className={labelCls}>{t("billing.amountPlaceholder")} (₹)</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                required
+                value={payAmount}
+                onChange={(e) => setPayAmount(e.target.value.replace(/[^\d.]/g, ""))}
+                placeholder="0"
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className={labelCls}>
+              {payMethod === "upi" ? t("billing.utrPlaceholder") : t("billing.refPlaceholder")}
+            </label>
+            <input
+              inputMode={payMethod === "upi" ? "numeric" : "text"}
+              maxLength={payMethod === "upi" ? 12 : 24}
+              value={payUtr}
+              onChange={(e) =>
+                setPayUtr(
+                  payMethod === "upi"
+                    ? e.target.value.replace(/\D/g, "").slice(0, 12)
+                    : e.target.value.replace(/[^A-Za-z0-9-]/g, "").slice(0, 24),
+                )
+              }
+              placeholder={payMethod === "upi" ? t("billing.utrPlaceholder") : t("billing.refPlaceholder")}
+              className={inputCls}
+            />
+          </div>
+
+          <div>
+            <ImageUploadField
+              folder="payments"
+              label={`${t("billing.attachProof")} (Optional)`}
+              value={payProofKey}
+              onChange={setPayProofKey}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={submittingPay}
+              onClick={() => setPayTarget(null)}
+              className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50 dark:bg-slate-800 dark:text-slate-200"
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="submit"
+              disabled={submittingPay}
+              className="rounded-xl bg-emerald-600 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {t("common.submit")}
             </button>
           </div>
         </form>
