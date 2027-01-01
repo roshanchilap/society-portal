@@ -811,6 +811,7 @@ billingRoutes.get("/payments", async (c) => {
       amountPaise: payments.amountPaise,
       method: payments.method,
       utr: payments.utr,
+      proofKey: payments.proofKey,
       status: payments.status,
       receiptNo: payments.receiptNo,
       note: payments.note,
@@ -843,6 +844,7 @@ billingRoutes.post("/payments", async (c) => {
     amountPaise?: number;
     method?: "upi" | "cash" | "cheque" | "bank";
     utr?: string;
+    proofKey?: string | null;
     note?: string;
   }>();
 
@@ -927,6 +929,15 @@ billingRoutes.post("/payments", async (c) => {
     }
   }
 
+  let proofKey: string | null = null;
+  if (body.proofKey !== undefined && body.proofKey !== null && body.proofKey !== "") {
+    const rawKey = String(body.proofKey).trim();
+    if (!rawKey.startsWith(`societies/${auth.societyId}/payments/`) || rawKey.includes("..")) {
+      return c.json({ error: "BAD_REQUEST", message: "Invalid payment proof key" }, 400);
+    }
+    proofKey = rawKey;
+  }
+
   const id = newId();
   try {
     await db.insert(payments).values({
@@ -937,6 +948,7 @@ billingRoutes.post("/payments", async (c) => {
       amountPaise,
       method: body.method ?? "upi",
       utr,
+      proofKey,
       status: "submitted",
       submittedBy: auth.sub,
       note: body.note?.trim() || null,
@@ -1597,6 +1609,7 @@ billingRoutes.get("/payments/:id/receipt", async (c) => {
       amountPaise: payments.amountPaise,
       method: payments.method,
       utr: payments.utr,
+      proofKey: payments.proofKey,
       status: payments.status,
       receiptNo: payments.receiptNo,
       receiptSnapshotJson: payments.receiptSnapshotJson,

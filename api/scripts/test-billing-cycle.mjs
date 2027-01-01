@@ -1799,4 +1799,31 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
     sqlite.prepare("SELECT arrears_paise FROM bills WHERE id = 'bill-p104-2027-02-paid'").get().arrears_paise,
     0,
   );
+
+  // Payment screenshot proofKey: cross-society rejected (400), same-society valid key without UTR succeeds and returns in list
+  assert.equal(
+    (
+      await req("/api/billing/payments", "POST", treas5, {
+        flatId: "p104",
+        amountPaise: 50000,
+        method: "upi",
+        proofKey: "societies/other-soc/payments/fake.jpg",
+      })
+    ).status,
+    400,
+  );
+  const proofPay = await req("/api/billing/payments", "POST", treas5, {
+    flatId: "p104",
+    amountPaise: 50000,
+    method: "upi",
+    proofKey: "societies/soc5/payments/proof-123.jpg",
+  });
+  assert.equal(proofPay.status, 201);
+  assert.equal(proofPay.data.payment.proofKey, "societies/soc5/payments/proof-123.jpg");
+  const listProof = await req("/api/billing/payments?page=1&limit=10", "GET", chair5);
+  assert.ok(
+    listProof.data.payments.some(
+      (p) => p.id === proofPay.data.payment.id && p.proofKey === "societies/soc5/payments/proof-123.jpg",
+    ),
+  );
 });
