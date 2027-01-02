@@ -221,7 +221,9 @@ export function extractUtrAndPayer(
     const upiMatch = narration.match(/\bUPI\/(?:CR|DR)?\/?(\d{9,16})\b/i);
     const impsMatch = narration.match(/\b(?:IMPS|NEFT|RTGS)[/\-\s]+([A-Z0-9]{8,22})\b/i);
     const digitsMatch = narration.match(/\b(\d{12})\b/);
-    const found = upiMatch?.[1] || impsMatch?.[1] || digitsMatch?.[1] || null;
+    // Bare HDFC / bank alphanumeric txn refs (e.g. HDFC000123456789, N025271234567890, S12345678)
+    const bankRefMatch = narration.match(/\b((?:HDFC|ICIC|SBIN|AXIS|UTIB|KKBK|IDFB|INDB|BARB|PUNB|CNRB|UBIN)[A-Z0-9]{6,18}|[A-Z]\d{8,18})\b/i);
+    const found = upiMatch?.[1] || impsMatch?.[1] || digitsMatch?.[1] || bankRefMatch?.[1] || null;
     utr = found && !PLACEHOLDER_UTRS.has(found.toLowerCase()) ? found : null;
   }
 

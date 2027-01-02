@@ -1,37 +1,82 @@
 import { and, count, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
-import { flats, noticeReads, notices, societyMembers, users } from "../db/schema";
+import { flats, noticeInvitees, noticeReads, notices, societyMembers, users } from "../db/schema";
 import { writeAuditLog } from "../lib/audit";
 import { newId, nowIso } from "../lib/ids";
 import { buildPaginationMeta, parsePagination } from "../lib/pagination";
-import { sendPushToSociety } from "../lib/webpush";
+import { sendPushToSociety, sendPushToUsers } from "../lib/webpush";
 import { requireAuth, requireRole } from "../middleware/auth";
-import { COMMITTEE_ROLES, type AppVariables, type Env } from "../types";
+import { type AppVariables, type Env, type Role } from "../types";
 
 export const noticeRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
+const NOTICE_AUDIENCES = new Set(["all", "committee", "selected"]);
+const NOTICE_COMMITTEE_ROLES: readonly Role[] = [
+  "chairman",
+  "treasurer",
+  "secretary",
+  "committee",
+];
+
+function isNoticeManager(role: Role): boolean {
+  return role === "chairman" || role === "secretary";
+}
+
+function canViewNotice(
+  notice: { audience: string; publishedBy: string },
+  auth: { sub: string; role: Role },
+  isInvited: boolean,
+): boolean {
+  if (notice.audience === "all") return true;
+  if (notice.audience === "committee") return NOTICE_COMMITTEE_ROLES.includes(auth.role);
+  if (notice.audience === "owners") return auth.role !== "tenant";
+  if (notice.audience === "tenants") return auth.role === "tenant" || isNoticeManager(auth.role);
+  // selected
+  return isInvited || notice.publishedBy === auth.sub || isNoticeManager(auth.role);
+}
+
 noticeRoutes.use("*", requireAuth);
+
+/** Active member list for Selected-members audience picker (Chairman/Secretary only) */
+noticeRoutes.get("/members", requireRole("chairman", "secretary"), async (c) => {
+  const auth = c.get("auth");
+  const db = drizzle(c.env.DB);
+  const now = nowIso();
+  const rows = await db
+    .select({
+      userId: users.id,
+      name: users.name,
+      role: societyMembers.role,
+      flatNo: flats.flatNo,
+    })
+    .from(societyMembers)
+    .innerJoin(users, eq(societyMembers.userId, users.id))
+    .leftJoin(flats, eq(societyMembers.flatId, flats.id))
+    .where(
+      and(
+        eq(societyMembers.societyId, auth.societyId),
+        eq(users.status, "active"),
+        or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now)),
+      ),
+    )
+    .orderBy(flats.flatNo, users.name);
+  const byUser = new Map<string, { userId: string; name: string; role: string; flatNo: string | null }>();
+  for (const r of rows) {
+    if (!byUser.has(r.userId)) byUser.set(r.userId, r);
+  }
+  return c.json({ members: Array.from(byUser.values()) });
+});
 
 noticeRoutes.get("/", async (c) => {
   const auth = c.get("auth");
   const db = drizzle(c.env.DB);
-  const isCommittee = COMMITTEE_ROLES.includes(auth.role);
   const { page, limit, offset } = parsePagination(c, 12, 100, 100);
   const filter = c.req.query("filter")?.trim(); // active | archived | all
   const category = c.req.query("category")?.trim();
   const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
 
   const conditions: SQL[] = [eq(notices.societyId, auth.societyId), isNull(notices.deletedAt)];
-  if (!isCommittee) {
-    if (auth.role === "owner") {
-      conditions.push(or(eq(notices.audience, "all"), eq(notices.audience, "owners"))!);
-    } else if (auth.role === "tenant") {
-      conditions.push(or(eq(notices.audience, "all"), eq(notices.audience, "tenants"))!);
-    } else {
-      conditions.push(eq(notices.audience, "all"));
-    }
-  }
   if (category && category !== "all") {
     conditions.push(eq(notices.category, category));
   }
@@ -41,14 +86,7 @@ noticeRoutes.get("/", async (c) => {
     conditions.push(lt(notices.expiresAt, todayIst));
   }
 
-  const whereClause = and(...conditions);
-
-  const [[countRow], [memberCountRow], rows] = await Promise.all([
-    db.select({ total: count() }).from(notices).where(whereClause),
-    db
-      .select({ total: count() })
-      .from(societyMembers)
-      .where(eq(societyMembers.societyId, auth.societyId)),
+  const [rows, myInvRows, allInvRows, [memberCountRow]] = await Promise.all([
     db
       .select({
         id: notices.id,
@@ -59,22 +97,45 @@ noticeRoutes.get("/", async (c) => {
         attachmentKey: notices.attachmentKey,
         pinned: notices.pinned,
         expiresAt: notices.expiresAt,
+        publishedBy: notices.publishedBy,
         publishedAt: notices.publishedAt,
         authorName: users.name,
       })
       .from(notices)
       .innerJoin(users, eq(notices.publishedBy, users.id))
-      .where(whereClause)
+      .where(and(...conditions))
       .orderBy(
-        desc(sql`CASE WHEN ${notices.pinned} = 1 AND (${notices.expiresAt} IS NULL OR ${notices.expiresAt} >= ${todayIst}) THEN 1 ELSE 0 END`),
+        desc(
+          sql`CASE WHEN ${notices.pinned} = 1 AND (${notices.expiresAt} IS NULL OR ${notices.expiresAt} >= ${todayIst}) THEN 1 ELSE 0 END`,
+        ),
         desc(notices.publishedAt),
-      )
-      .limit(limit)
-      .offset(offset),
+      ),
+    db
+      .select({ noticeId: noticeInvitees.noticeId })
+      .from(noticeInvitees)
+      .where(and(eq(noticeInvitees.societyId, auth.societyId), eq(noticeInvitees.userId, auth.sub))),
+    db
+      .select({ noticeId: noticeInvitees.noticeId, userId: noticeInvitees.userId })
+      .from(noticeInvitees)
+      .where(eq(noticeInvitees.societyId, auth.societyId)),
+    db
+      .select({ total: count() })
+      .from(societyMembers)
+      .where(eq(societyMembers.societyId, auth.societyId)),
   ]);
 
+  const myInvSet = new Set(myInvRows.map((i) => i.noticeId));
+  const invIdsByNotice = new Map<string, string[]>();
+  for (const r of allInvRows) {
+    const arr = invIdsByNotice.get(r.noticeId) ?? [];
+    arr.push(r.userId);
+    invIdsByNotice.set(r.noticeId, arr);
+  }
+
+  const visibleRows = rows.filter((n) => canViewNotice(n, auth, myInvSet.has(n.id)));
+  const paged = visibleRows.slice(offset, offset + limit);
   const totalMembers = Number(memberCountRow?.total ?? 0);
-  const pageIds = rows.map((r) => r.id);
+  const pageIds = paged.map((r) => r.id);
 
   const reads =
     pageIds.length > 0
@@ -91,7 +152,8 @@ noticeRoutes.get("/", async (c) => {
     if (r.userId === auth.sub) myReads.add(r.noticeId);
   }
 
-  const mapped = rows.map((n) => {
+  const isMgr = isNoticeManager(auth.role);
+  const mapped = paged.map((n) => {
     const isExpired = Boolean(n.expiresAt && n.expiresAt < todayIst);
     return {
       ...n,
@@ -100,13 +162,55 @@ noticeRoutes.get("/", async (c) => {
       readCount: readCounts.get(n.id) ?? 0,
       totalMembers,
       isRead: myReads.has(n.id),
+      ...(isMgr && n.audience === "selected" ? { inviteeUserIds: invIdsByNotice.get(n.id) ?? [] } : {}),
     };
   });
 
   return c.json({
     notices: mapped,
-    pagination: buildPaginationMeta(page, limit, Number(countRow?.total ?? 0)),
+    pagination: buildPaginationMeta(page, limit, visibleRows.length),
   });
+});
+
+noticeRoutes.get("/:id", async (c) => {
+  const auth = c.get("auth");
+  const noticeId = c.req.param("id");
+  const db = drizzle(c.env.DB);
+  const [n] = await db
+    .select({
+      id: notices.id,
+      title: notices.title,
+      body: notices.body,
+      category: notices.category,
+      audience: notices.audience,
+      attachmentKey: notices.attachmentKey,
+      pinned: notices.pinned,
+      expiresAt: notices.expiresAt,
+      publishedBy: notices.publishedBy,
+      publishedAt: notices.publishedAt,
+      authorName: users.name,
+    })
+    .from(notices)
+    .innerJoin(users, eq(notices.publishedBy, users.id))
+    .where(and(eq(notices.societyId, auth.societyId), eq(notices.id, noticeId), isNull(notices.deletedAt)))
+    .limit(1);
+  if (!n) return c.json({ error: "NOT_FOUND", message: "Notice not found" }, 404);
+
+  const [inv] = await db
+    .select({ id: noticeInvitees.id })
+    .from(noticeInvitees)
+    .where(
+      and(
+        eq(noticeInvitees.societyId, auth.societyId),
+        eq(noticeInvitees.noticeId, noticeId),
+        eq(noticeInvitees.userId, auth.sub),
+      ),
+    )
+    .limit(1);
+  if (!canViewNotice(n, auth, Boolean(inv))) {
+    return c.json({ error: "NOT_FOUND", message: "Notice not found" }, 404);
+  }
+  return c.json({ notice: n });
 });
 
 noticeRoutes.get("/:id/readers", requireRole("chairman", "secretary", "treasurer", "committee"), async (c) => {
@@ -165,6 +269,7 @@ noticeRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
     body?: string;
     category?: string;
     audience?: string;
+    inviteeUserIds?: string[];
     attachmentKey?: string;
     pinned?: boolean;
     expiresAt?: string | null;
@@ -172,6 +277,37 @@ noticeRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
 
   if (!body.title?.trim() || !body.body?.trim()) {
     return c.json({ error: "BAD_REQUEST", message: "title and body are required" }, 400);
+  }
+
+  const audience = body.audience ? body.audience.trim() : "all";
+  if (!NOTICE_AUDIENCES.has(audience)) {
+    return c.json({ error: "BAD_REQUEST", message: "Invalid notice audience" }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  let selectedUserIds: string[] = [];
+  if (audience === "selected") {
+    const requested = Array.from(
+      new Set((body.inviteeUserIds ?? []).map((x) => String(x).trim()).filter(Boolean)),
+    );
+    if (requested.length === 0) {
+      return c.json({ error: "BAD_REQUEST", message: "Select at least 1 member for a selected-members notice" }, 400);
+    }
+    const validMembers = await db
+      .select({ userId: societyMembers.userId })
+      .from(societyMembers)
+      .innerJoin(users, eq(societyMembers.userId, users.id))
+      .where(
+        and(
+          eq(societyMembers.societyId, auth.societyId),
+          inArray(societyMembers.userId, requested),
+          eq(users.status, "active"),
+        ),
+      );
+    selectedUserIds = Array.from(new Set(validMembers.map((m) => m.userId)));
+    if (selectedUserIds.length === 0) {
+      return c.json({ error: "BAD_REQUEST", message: "No valid active members selected" }, 400);
+    }
   }
 
   const attachmentKey =
@@ -186,21 +322,38 @@ noticeRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
       .slice(0, 10);
   }
 
-  const db = drizzle(c.env.DB);
   const id = newId();
+  const now = nowIso();
   await db.insert(notices).values({
     id,
     societyId: auth.societyId,
     title: body.title.trim(),
     body: body.body.trim(),
     category: body.category ?? "general",
-    audience: body.audience ?? "all",
+    audience,
     attachmentKey,
     pinned: Boolean(body.pinned),
     expiresAt,
     publishedBy: auth.sub,
-    publishedAt: nowIso(),
+    publishedAt: now,
   });
+
+  if (audience === "selected" && selectedUserIds.length > 0) {
+    for (let i = 0; i < selectedUserIds.length; i += 20) {
+      await db
+        .insert(noticeInvitees)
+        .values(
+          selectedUserIds.slice(i, i + 20).map((userId) => ({
+            id: newId(),
+            noticeId: id,
+            userId,
+            societyId: auth.societyId,
+            createdAt: now,
+          })),
+        )
+        .onConflictDoNothing();
+    }
+  }
 
   await writeAuditLog(db, {
     societyId: auth.societyId,
@@ -208,27 +361,51 @@ noticeRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
     action: "notice.publish",
     entity: "notice",
     entityId: id,
-    diff: { title: body.title.trim(), category: body.category ?? "general" },
+    diff: {
+      title: body.title.trim(),
+      category: body.category ?? "general",
+      audience,
+      inviteeCount: selectedUserIds.length,
+    },
   });
 
   const [created] = await db.select().from(notices).where(eq(notices.id, id)).limit(1);
-  const pushJob = sendPushToSociety(
-    c.env,
-    auth.societyId,
-    {
-      title: body.category === "urgent" ? `Urgent Notice: ${created.title}` : `New Notice: ${created.title}`,
-      body: created.body.slice(0, 120),
-      url: "/notices",
-      tag: `notice-${created.id}`,
-    },
-    auth.sub,
-  );
+  const pushPayload = {
+    title: body.category === "urgent" ? `Urgent Notice: ${created.title}` : `New Notice: ${created.title}`,
+    body: created.body.slice(0, 120),
+    url: "/notices",
+    tag: `notice-${created.id}`,
+  };
+
+  let pushJob: Promise<unknown>;
+  if (audience === "committee") {
+    const comm = await db
+      .select({ userId: societyMembers.userId })
+      .from(societyMembers)
+      .where(
+        and(
+          eq(societyMembers.societyId, auth.societyId),
+          inArray(societyMembers.role, [...NOTICE_COMMITTEE_ROLES]),
+        ),
+      );
+    const commTargets = Array.from(new Set(comm.map((m) => m.userId))).filter((uid) => uid !== auth.sub);
+    pushJob = sendPushToUsers(c.env, auth.societyId, commTargets, pushPayload);
+  } else if (audience === "selected") {
+    const targets = selectedUserIds.filter((uid) => uid !== auth.sub);
+    pushJob = sendPushToUsers(c.env, auth.societyId, targets, pushPayload);
+  } else {
+    pushJob = sendPushToSociety(c.env, auth.societyId, pushPayload, auth.sub);
+  }
   try {
     c.executionCtx.waitUntil(pushJob);
   } catch {
     void pushJob;
   }
-  return c.json({ notice: created }, 201);
+
+  return c.json(
+    { notice: { ...created, ...(audience === "selected" ? { inviteeUserIds: selectedUserIds } : {}) } },
+    201,
+  );
 });
 
 noticeRoutes.post("/:id/read", async (c) => {
@@ -237,12 +414,26 @@ noticeRoutes.post("/:id/read", async (c) => {
   const db = drizzle(c.env.DB);
 
   const [notice] = await db
-    .select({ id: notices.id })
+    .select({ id: notices.id, audience: notices.audience, publishedBy: notices.publishedBy })
     .from(notices)
     .where(and(eq(notices.societyId, auth.societyId), eq(notices.id, noticeId), isNull(notices.deletedAt)))
     .limit(1);
 
   if (!notice) {
+    return c.json({ error: "NOT_FOUND", message: "Notice not found" }, 404);
+  }
+  const [inv] = await db
+    .select({ id: noticeInvitees.id })
+    .from(noticeInvitees)
+    .where(
+      and(
+        eq(noticeInvitees.societyId, auth.societyId),
+        eq(noticeInvitees.noticeId, noticeId),
+        eq(noticeInvitees.userId, auth.sub),
+      ),
+    )
+    .limit(1);
+  if (!canViewNotice(notice, auth, Boolean(inv))) {
     return c.json({ error: "NOT_FOUND", message: "Notice not found" }, 404);
   }
 
@@ -266,6 +457,8 @@ noticeRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
     title?: string;
     body?: string;
     category?: string;
+    audience?: string;
+    inviteeUserIds?: string[];
     attachmentKey?: string | null;
     expiresAt?: string | null;
   }>();
@@ -281,7 +474,40 @@ noticeRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
     return c.json({ error: "NOT_FOUND", message: "Notice not found" }, 404);
   }
 
-  const updates: Record<string, unknown> = {};
+  const nextAudience = body.audience ? body.audience.trim() : existing.audience;
+  if (!NOTICE_AUDIENCES.has(nextAudience)) {
+    return c.json({ error: "BAD_REQUEST", message: "Invalid notice audience" }, 400);
+  }
+
+  let selectedUserIds: string[] | null = null;
+  if (nextAudience === "selected" && (body.inviteeUserIds !== undefined || body.audience === "selected")) {
+    const requested = Array.from(
+      new Set((body.inviteeUserIds ?? []).map((x) => String(x).trim()).filter(Boolean)),
+    );
+    if (requested.length === 0) {
+      if (existing.audience !== "selected" || body.inviteeUserIds !== undefined) {
+        return c.json({ error: "BAD_REQUEST", message: "Select at least 1 member for a selected-members notice" }, 400);
+      }
+    } else {
+      const validMembers = await db
+        .select({ userId: societyMembers.userId })
+        .from(societyMembers)
+        .innerJoin(users, eq(societyMembers.userId, users.id))
+        .where(
+          and(
+            eq(societyMembers.societyId, auth.societyId),
+            inArray(societyMembers.userId, requested),
+            eq(users.status, "active"),
+          ),
+        );
+      selectedUserIds = Array.from(new Set(validMembers.map((m) => m.userId)));
+      if (selectedUserIds.length === 0) {
+        return c.json({ error: "BAD_REQUEST", message: "No valid active members selected" }, 400);
+      }
+    }
+  }
+
+  const updates: Record<string, unknown> = { audience: nextAudience };
   if (body.title !== undefined && body.title.trim()) updates.title = body.title.trim();
   if (body.body !== undefined && body.body.trim()) updates.body = body.body.trim();
   if (body.category !== undefined) updates.category = body.category;
@@ -293,17 +519,44 @@ noticeRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
         : null;
   }
 
-  if (Object.keys(updates).length > 0) {
-    await db.update(notices).set(updates).where(eq(notices.id, noticeId));
-    await writeAuditLog(db, {
-      societyId: auth.societyId,
-      userId: auth.sub,
-      action: "notice.update",
-      entity: "notice",
-      entityId: noticeId,
-      diff: { title: (updates.title as string) || existing.title },
-    });
+  await db.update(notices).set(updates).where(eq(notices.id, noticeId));
+
+  if (nextAudience === "selected" && selectedUserIds !== null) {
+    await db
+      .delete(noticeInvitees)
+      .where(and(eq(noticeInvitees.societyId, auth.societyId), eq(noticeInvitees.noticeId, noticeId)));
+    const now = nowIso();
+    for (let i = 0; i < selectedUserIds.length; i += 20) {
+      await db
+        .insert(noticeInvitees)
+        .values(
+          selectedUserIds.slice(i, i + 20).map((userId) => ({
+            id: newId(),
+            noticeId,
+            userId,
+            societyId: auth.societyId,
+            createdAt: now,
+          })),
+        )
+        .onConflictDoNothing();
+    }
+  } else if (existing.audience === "selected" && nextAudience !== "selected") {
+    await db
+      .delete(noticeInvitees)
+      .where(and(eq(noticeInvitees.societyId, auth.societyId), eq(noticeInvitees.noticeId, noticeId)));
   }
+
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "notice.update",
+    entity: "notice",
+    entityId: noticeId,
+    diff: {
+      title: (updates.title as string) || existing.title,
+      audience: nextAudience,
+    },
+  });
   const [updated] = await db.select().from(notices).where(eq(notices.id, noticeId)).limit(1);
   return c.json({ notice: updated });
 });

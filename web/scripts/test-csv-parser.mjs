@@ -13,7 +13,7 @@ test("CSV direction words: Deposit credit, Cash/Cheque/Withdrawal debit", async 
     format: "esm",
     platform: "node",
   });
-  const { parseCsvMatrix, autoDetectMapping, transformMappedRows } = await import(
+  const { parseCsvMatrix, autoDetectMapping, transformMappedRows, extractUtrAndPayer } = await import(
     `file://${outFile.replace(/\\/g, "/")}?t=${Date.now()}`
   );
   unlinkSync(outFile);
@@ -50,4 +50,7 @@ test("CSV direction words: Deposit credit, Cash/Cheque/Withdrawal debit", async 
   const atmRows = parsedRows.filter((r) => r.narration === "ATM");
   assert.equal(atmRows.length, 2);
   assert.ok(atmRows.every((r) => r.direction === "debit"));
+
+  // Bare HDFC alphanumeric ref extraction
+  assert.equal(extractUtrAndPayer("TRANSFER HDFC000987654321 JAN 202").utr, "HDFC000987654321");
 });

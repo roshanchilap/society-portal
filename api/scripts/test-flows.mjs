@@ -91,7 +91,29 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
     sqlite.exec(readFileSync(join("drizzle", file), "utf8"));
   }
   const DB = createD1Shim(sqlite);
-  const env = { DB, JWT_SECRET: "flows-test-secret" };
+  const r2Store = new Map();
+  const BUCKET = {
+    async put(key, val, opts) {
+      r2Store.set(key, { body: val, customMetadata: opts?.customMetadata || {}, httpMetadata: opts?.httpMetadata || {} });
+    },
+    async get(key) {
+      const entry = r2Store.get(key);
+      if (!entry) return null;
+      return {
+        body: entry.body,
+        customMetadata: entry.customMetadata,
+        writeHttpMetadata(h) {
+          if (entry.httpMetadata?.contentType) h.set("Content-Type", entry.httpMetadata.contentType);
+        },
+      };
+    },
+    async head(key) {
+      const entry = r2Store.get(key);
+      if (!entry) return null;
+      return { customMetadata: entry.customMetadata };
+    },
+  };
+  const env = { DB, BUCKET, JWT_SECRET: "flows-test-secret" };
 
   const now = new Date().toISOString();
   const pwHash = await hashPbkdf2("admin123");
@@ -754,9 +776,13 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
     403,
   );
 
-  // Publish minutes to all -> owner sees minutesOnly=true, agenda hidden, RSVP still 403
+  // Publish minutes to all requires completed + minutes (400 while scheduled; 200 when completed)
   assert.equal(
     (await req(`/api/meetings/${commMtgId}`, "PATCH", secToken, { publishMinutesToAll: true })).status,
+    400,
+  );
+  assert.equal(
+    (await req(`/api/meetings/${commMtgId}`, "PATCH", secToken, { status: "completed", publishMinutesToAll: true })).status,
     200,
   );
   const ownerPub = await req(`/api/meetings/${commMtgId}`, "GET", ownerATok);
@@ -766,7 +792,7 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.equal(ownerPub.data.meeting.agenda, "");
   assert.equal(
     (await req(`/api/meetings/${commMtgId}/rsvp`, "POST", ownerATok, { rsvpStatus: "attending" })).status,
-    403,
+    409, // meeting is completed so RSVP is locked (403 was already verified while scheduled)
   );
 
   // Selected meeting: empty list rejected (400); selected member sees & RSVPs; non-selected does NOT
@@ -1008,7 +1034,7 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.equal(tSnap.language, "mr");
   assert.ok(tSnap.heading.includes("निवासी"));
 
-  // 6. Maker-checker: chair cannot approve own request
+  // 6. Maker-checker: chair cannot approve own request; secretary cannot approve (chairman-only)
   const chairOwnReq = await req("/api/documents", "POST", chairToken, {
     docType: "general",
     reason: "Self letter",
@@ -1018,9 +1044,153 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
     (await req(`/api/documents/${chairOwnReq.data.request.id}/approve`, "POST", chairToken, {})).status,
     403,
   );
-  // Secretary CAN approve Chairman's own request
   assert.equal(
     (await req(`/api/documents/${chairOwnReq.data.request.id}/approve`, "POST", secToken, {})).status,
+    403,
+  );
+
+  // 7. No-flat user / committee-without-flat cannot request No Dues or NOC (403)
+  assert.equal(
+    (await req("/api/documents", "POST", chairToken, { docType: "no_dues", reason: "No flat" })).status,
+    403,
+  );
+  assert.equal(
+    (await req("/api/documents", "POST", secToken, { docType: "noc_sale", reason: "No flat" })).status,
+    403,
+  );
+
+  // 8. Secretary cannot replace society seal or chairman signature (403)
+  assert.equal(
+    (
+      await req("/api/documents/settings", "PUT", secToken, {
+        sealKey: `societies/${socId}/seal/hack.png`,
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await req("/api/documents/settings", "PUT", secToken, {
+        signatures: { chairman: `societies/${socId}/signatures/hack.png` },
+      })
+    ).status,
+    403,
+  );
+
+  // 9. Completed meeting cannot be edited back to scheduled (409); publishMinutes blocked when not completed/empty
+  assert.equal(
+    (await req(`/api/meetings/${commMtgId}`, "PATCH", chairToken, { status: "scheduled" })).status,
+    409,
+  );
+  const draftCommMtg = await req("/api/meetings", "POST", secToken, {
+    title: "Draft Restricted Meet",
+    meetingType: "committee",
+    meetingDate: "2027-02-15",
+    status: "scheduled",
+    publishMinutesToAll: false,
+  });
+  assert.equal(draftCommMtg.status, 201);
+  assert.equal(
+    (
+      await req(`/api/meetings/${draftCommMtg.data.meeting.id}`, "PATCH", secToken, {
+        publishMinutesToAll: true,
+      })
+    ).status,
+    400,
+  );
+  // Selected tenant blocked in meetings (400)
+  const docTenantUserId = docTenantLogin.data.user.id;
+  assert.equal(
+    (
+      await req("/api/meetings", "POST", secToken, {
+        title: "Tenant Block Test",
+        meetingType: "sgm",
+        meetingDate: "2027-02-20",
+        audience: "selected",
+        inviteeUserIds: [docTenantUserId],
+      })
+    ).status,
+    400,
+  );
+  // Responses denominator for "all" meeting equals total eligible non-tenant members
+  const allMtgRes = await req("/api/meetings", "POST", chairToken, {
+    title: "All Members AGM Check",
+    meetingType: "agm",
+    meetingDate: "2027-03-01",
+    audience: "all",
+  });
+  assert.equal(allMtgRes.status, 201);
+  const allMtgResp = await req(`/api/meetings/${allMtgRes.data.meeting.id}/responses`, "GET", chairToken);
+  assert.equal(allMtgResp.status, 200);
+  assert.ok(allMtgResp.data.summary.total >= 3);
+
+  // 10. Notice audience: committee-only hidden from owner/tenant in list, count, and direct ID
+  const commNotice = await req("/api/notices", "POST", secToken, {
+    title: "Committee Confidential Notice",
+    body: "Internal budget discussion",
+    category: "general",
+    audience: "committee",
+  });
+  assert.equal(commNotice.status, 201);
+  const commNoticeId = commNotice.data.notice.id;
+  const chairNotices = await req("/api/notices?filter=all", "GET", chairToken);
+  assert.ok(chairNotices.data.notices.some((n) => n.id === commNoticeId));
+  const ownerNotices = await req("/api/notices?filter=all", "GET", ownerADocTok);
+  assert.ok(!ownerNotices.data.notices.some((n) => n.id === commNoticeId));
+  assert.equal((await req(`/api/notices/${commNoticeId}`, "GET", ownerADocTok)).status, 404);
+  assert.equal((await req(`/api/notices/${commNoticeId}`, "GET", docTenantTok)).status, 404);
+
+  // 11. Issued PDF immutable lock, versioned regenerate, and cancelled PDF blocked for members
+  const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a]);
+  const makePdfForm = (extra = {}) => {
+    const f = new FormData();
+    f.append("file", new File([pdfBytes], "letter.pdf", { type: "application/pdf" }));
+    for (const [k, v] of Object.entries(extra)) f.append(k, String(v));
+    return f;
+  };
+  const uploadForm = (path, token, form) =>
+    app.request(path, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form }, env);
+
+  const up1 = await uploadForm(`/api/documents/${tenantDoc.data.request.id}/upload-pdf`, chairToken, makePdfForm());
+  assert.equal(up1.status, 200);
+  const up1Json = await up1.json();
+  assert.equal(up1Json.pdfVersion, 1);
+
+  // Overwrite without regenerate -> 409
+  const upDup = await uploadForm(`/api/documents/${tenantDoc.data.request.id}/upload-pdf`, chairToken, makePdfForm());
+  assert.equal(upDup.status, 409);
+
+  // Secretary cannot regenerate -> 403
+  const upSecRegen = await uploadForm(
+    `/api/documents/${tenantDoc.data.request.id}/upload-pdf`,
+    secToken,
+    makePdfForm({ regenerate: "1", reason: "Try" }),
+  );
+  assert.equal(upSecRegen.status, 403);
+
+  // Chairman regenerate with reason -> 200 (v2, v1 preserved in R2 & history)
+  const up2 = await uploadForm(
+    `/api/documents/${tenantDoc.data.request.id}/upload-pdf`,
+    chairToken,
+    makePdfForm({ regenerate: "1", reason: "Updated logo" }),
+  );
+  assert.equal(up2.status, 200);
+  const up2Json = await up2.json();
+  assert.equal(up2Json.pdfVersion, 2);
+  assert.ok(r2Store.has(up1Json.pdfKey));
+  assert.ok(r2Store.has(up2Json.pdfKey));
+
+  // Member can download active issued PDF (200), blocked after cancel (403)
+  assert.equal(
+    (await req(`/api/documents/${tenantDoc.data.request.id}/download`, "GET", docTenantTok)).status,
     200,
+  );
+  assert.equal(
+    (await req(`/api/documents/${tenantDoc.data.request.id}/cancel`, "POST", chairToken, { reason: "Superseded" })).status,
+    200,
+  );
+  assert.equal(
+    (await req(`/api/documents/${tenantDoc.data.request.id}/download`, "GET", docTenantTok)).status,
+    403,
   );
 });

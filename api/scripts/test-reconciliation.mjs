@@ -1313,6 +1313,43 @@ test("Bank statement reconciliation, oldest-first allocation, advance & security
     .get().c;
   assert.ok(skipLogs <= 1);
 
+  // Reconciliation: F101 narration, "jan 101", and bare HDFC alphanumeric ID exact-match
+  sqlite.exec(`
+    INSERT INTO bills (id, society_id, flat_id, period, bill_no, total_paise, arrears_paise, interest_paise, paid_paise, advance_applied_paise, due_date, status, created_by, created_at)
+    VALUES ('bill-f101-match', 'soc-a', 'flat-101', '2027-04', '2027-04-101', 250000, 0, 0, 0, 0, '2027-04-30', 'issued', 'u-treas', '${now}');
+    INSERT INTO bills (id, society_id, flat_id, period, bill_no, total_paise, arrears_paise, interest_paise, paid_paise, advance_applied_paise, due_date, status, created_by, created_at)
+    VALUES ('bill-hdfc-201', 'soc-a', 'flat-201', '2027-04', '2027-04-201', 270000, 0, 0, 0, 0, '2027-04-30', 'issued', 'u-treas', '${now}');
+  `);
+  const subHdfc = await req(
+    "/api/billing/payments",
+    "POST",
+    { flatId: "flat-201", amountPaise: 270000, method: "bank", utr: "HDFC000987654321" },
+    treasTok,
+  );
+  assert.equal(subHdfc.status, 201);
+  const impNar = await req(
+    "/api/billing/reconciliation/import",
+    "POST",
+    {
+      fileName: "narration-refs.csv",
+      rows: [
+        { txnDate: "2027-04-05", amountPaise: 150000, direction: "credit", narration: "F101 maintenance" },
+        { txnDate: "2027-04-06", amountPaise: 120000, direction: "credit", narration: "jan 101" },
+        { txnDate: "2027-04-07", amountPaise: 270000, direction: "credit", narration: "TRANSFER HDFC000987654321 FROM RESIDENT" },
+      ],
+    },
+    treasTok,
+  );
+  assert.equal(impNar.status, 201);
+  const qNar = await (await req("/api/billing/reconciliation/queue?status=suggested&limit=50", "GET", null, treasTok)).json();
+  const f101Row = qNar.transactions.find((t) => t.narration === "F101 maintenance");
+  const jan101Row = qNar.transactions.find((t) => t.narration === "jan 101");
+  const hdfcRow = qNar.transactions.find((t) => t.narration.includes("HDFC000987654321"));
+  assert.equal(f101Row?.suggestedFlatId, "flat-101");
+  assert.equal(jan101Row?.suggestedFlatId, "flat-101");
+  assert.equal(hdfcRow?.matchConfidence, "exact");
+  assert.equal(hdfcRow?.suggestedFlatId, "flat-201");
+
   try {
     unlinkSync(outFile);
   } catch {

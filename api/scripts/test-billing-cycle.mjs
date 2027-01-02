@@ -1826,4 +1826,74 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
       (p) => p.id === proofPay.data.payment.id && p.proofKey === "societies/soc5/payments/proof-123.jpg",
     ),
   );
+
+  // Payment with neither UTR nor proofKey rejected (400)
+  assert.equal(
+    (
+      await req("/api/billing/payments", "POST", treas5, {
+        flatId: "p104",
+        amountPaise: 50000,
+        method: "upi",
+      })
+    ).status,
+    400,
+  );
+  // Reused proof screenshot rejected (409)
+  assert.equal(
+    (
+      await req("/api/billing/payments", "POST", treas5, {
+        flatId: "p104",
+        amountPaise: 50000,
+        method: "upi",
+        proofKey: "societies/soc5/payments/proof-123.jpg",
+      })
+    ).status,
+    409,
+  );
+
+  // Breakdown equation invariant: grandTotal - advanceApplied - directPaid === due
+  const calcBreakdown = (b) => {
+    const grandTotal = b.totalPaise + b.arrearsPaise + b.interestPaise;
+    const advanceApplied = Math.max(0, Math.min(b.advanceAppliedPaise ?? 0, b.paidPaise));
+    const directPaid = Math.max(0, b.paidPaise - advanceApplied);
+    const due = Math.max(0, grandTotal - advanceApplied - directPaid);
+    return { grandTotal, advanceApplied, directPaid, due };
+  };
+  const advCase = calcBreakdown({ totalPaise: 180000, arrearsPaise: 0, interestPaise: 0, advanceAppliedPaise: 50000, paidPaise: 50000 });
+  assert.equal(advCase.advanceApplied, 50000);
+  assert.equal(advCase.directPaid, 0);
+  assert.equal(advCase.due, 130000);
+  const partCase = calcBreakdown({ totalPaise: 180000, arrearsPaise: 0, interestPaise: 0, advanceAppliedPaise: 50000, paidPaise: 130000 });
+  assert.equal(partCase.advanceApplied, 50000);
+  assert.equal(partCase.directPaid, 80000);
+  assert.equal(partCase.due, 50000);
+  const arrPenCase = calcBreakdown({ totalPaise: 180000, arrearsPaise: 80000, interestPaise: 10000, advanceAppliedPaise: 0, paidPaise: 100000 });
+  assert.equal(arrPenCase.directPaid, 100000);
+  assert.equal(arrPenCase.due, 170000);
+
+  // Bank details IFSC & account number validation
+  assert.equal(
+    (
+      await req("/api/directory/society", "PATCH", chair5, {
+        bankDetails: { accountNo: "12345", ifsc: "SBIN0001234" },
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await req("/api/directory/society", "PATCH", chair5, {
+        bankDetails: { accountNo: "123456789012", ifsc: "INVALID123" },
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await req("/api/directory/society", "PATCH", chair5, {
+        bankDetails: { accountName: "Test CHS", bankName: "SBI", accountNo: "123456789012", ifsc: "SBIN0001234" },
+      })
+    ).status,
+    200,
+  );
 });

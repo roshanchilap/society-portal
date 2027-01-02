@@ -2,6 +2,7 @@ import { Trash2, Upload } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { apiRequest } from "../api/client";
 import { uploadRawAsset } from "../lib/letterPdf";
+import { useAuthStore } from "../store/authStore";
 import { toast } from "../store/toastStore";
 import Modal from "./Modal";
 import ProtectedImage from "./ProtectedImage";
@@ -33,6 +34,8 @@ interface Props {
 }
 
 export default function LetterheadSettingsModal({ open, onClose }: Props) {
+  const role = useAuthStore((s) => s.role);
+  const isChairman = role === "chairman";
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploadingSlot, setUploadingSlot] = useState<string | null>(null);
@@ -276,22 +279,24 @@ export default function LetterheadSettingsModal({ open, onClose }: Props) {
               "watermark",
               () => setForm((p) => ({ ...p, watermarkKey: null })),
             )}
-            {renderAssetUploader(
-              "Society Seal / Stamp (Restricted)",
-              "Transparent PNG recommended. Committee-only asset.",
-              form.sealKey,
-              "seal",
-              "seal",
-              () => setForm((p) => ({ ...p, sealKey: null })),
-            )}
-            {renderAssetUploader(
-              "Chairman Signature (Restricted)",
-              "Transparent PNG recommended. Committee-only asset.",
-              form.signatures.chairman,
-              "signatures",
-              "sig_chairman",
-              () => setForm((p) => ({ ...p, signatures: { ...p.signatures, chairman: null } })),
-            )}
+            {isChairman &&
+              renderAssetUploader(
+                "Society Seal / Stamp (Restricted)",
+                "Chairman only. Transparent PNG recommended.",
+                form.sealKey,
+                "seal",
+                "seal",
+                () => setForm((p) => ({ ...p, sealKey: null })),
+              )}
+            {isChairman &&
+              renderAssetUploader(
+                "Chairman Signature (Restricted)",
+                "Chairman only. Transparent PNG recommended.",
+                form.signatures.chairman,
+                "signatures",
+                "sig_chairman",
+                () => setForm((p) => ({ ...p, signatures: { ...p.signatures, chairman: null } })),
+              )}
             {renderAssetUploader(
               "Secretary Signature (Restricted)",
               "Transparent PNG recommended. Committee-only asset.",
@@ -300,14 +305,15 @@ export default function LetterheadSettingsModal({ open, onClose }: Props) {
               "sig_secretary",
               () => setForm((p) => ({ ...p, signatures: { ...p.signatures, secretary: null } })),
             )}
-            {renderAssetUploader(
-              "Treasurer Signature (Restricted)",
-              "Optional transparent PNG. Committee-only asset.",
-              form.signatures.treasurer,
-              "signatures",
-              "sig_treasurer",
-              () => setForm((p) => ({ ...p, signatures: { ...p.signatures, treasurer: null } })),
-            )}
+            {isChairman &&
+              renderAssetUploader(
+                "Treasurer Signature (Restricted)",
+                "Chairman only. Optional transparent PNG.",
+                form.signatures.treasurer,
+                "signatures",
+                "sig_treasurer",
+                () => setForm((p) => ({ ...p, signatures: { ...p.signatures, treasurer: null } })),
+              )}
           </div>
 
           <div className="flex justify-end gap-2 pt-2">

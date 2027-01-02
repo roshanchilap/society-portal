@@ -5,7 +5,7 @@ import { flats, meetingInvitees, meetings, societyMembers, users } from "../db/s
 import { writeAuditLog } from "../lib/audit";
 import { newId, nowIso } from "../lib/ids";
 import { buildPaginationMeta, parsePagination } from "../lib/pagination";
-import { sendPushToSociety, sendPushToUsers } from "../lib/webpush";
+import { sendPushToUsers } from "../lib/webpush";
 import { requireAuth, requireRole } from "../middleware/auth";
 import type { AppVariables, Env, Role } from "../types";
 
@@ -76,6 +76,7 @@ meetingRoutes.get("/members", requireRole("chairman", "secretary"), async (c) =>
       and(
         eq(societyMembers.societyId, auth.societyId),
         eq(users.status, "active"),
+        sql`${societyMembers.role} != 'tenant'`,
         or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now)),
       ),
     )
@@ -102,7 +103,8 @@ meetingRoutes.get("/", async (c) => {
   const db = drizzle(c.env.DB);
   const { page, limit, offset } = parsePagination(c, 15, 100, 100);
 
-  const [allRows, myInviteRows, allInviteCounts] = await Promise.all([
+  const now = nowIso();
+  const [allRows, myInviteRows, allInviteCounts, activeMembers] = await Promise.all([
     db
       .select({
         id: meetings.id,
@@ -145,7 +147,26 @@ meetingRoutes.get("/", async (c) => {
       })
       .from(meetingInvitees)
       .where(eq(meetingInvitees.societyId, auth.societyId)),
+    db
+      .select({ userId: societyMembers.userId, role: societyMembers.role })
+      .from(societyMembers)
+      .innerJoin(users, eq(societyMembers.userId, users.id))
+      .where(
+        and(
+          eq(societyMembers.societyId, auth.societyId),
+          eq(users.status, "active"),
+          sql`${societyMembers.role} != 'tenant'`,
+          or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now)),
+        ),
+      ),
   ]);
+
+  const allEligibleSet = new Set(activeMembers.map((m) => m.userId));
+  const commEligibleSet = new Set(
+    activeMembers
+      .filter((m) => MEETING_COMMITTEE_ROLES.includes(m.role as Role))
+      .map((m) => m.userId),
+  );
 
   const myInviteMap = new Map(myInviteRows.map((i) => [i.meetingId, i]));
   const inviteeIdsByMeeting = new Map<string, string[]>();
@@ -166,12 +187,22 @@ meetingRoutes.get("/", async (c) => {
       const myInv = myInviteMap.get(m.id);
       const isInvited = Boolean(myInv);
       const fullAccess = canViewFullMeeting(m, auth, isInvited);
-      if (!fullAccess && !m.publishMinutesToAll) return null;
+      const canSeePublishedMinutes =
+        Boolean(m.publishMinutesToAll) &&
+        m.status === "completed" &&
+        Boolean((m.minutes || "").trim());
+      if (!fullAccess && !canSeePublishedMinutes) return null;
 
       const isManager = m.createdBy === auth.sub || isMeetingManager(auth.role);
       const counts = rsvpCountsByMeeting.get(m.id) ?? { attending: 0, notAttending: 0, seen: 0 };
       const inviteeUserIds =
         isManager && m.audience === "selected" ? inviteeIdsByMeeting.get(m.id) ?? [] : undefined;
+      const eligibleTotal =
+        m.audience === "selected"
+          ? (inviteeIdsByMeeting.get(m.id)?.length ?? 0)
+          : m.audience === "committee"
+            ? commEligibleSet.size
+            : allEligibleSet.size;
 
       if (!fullAccess) {
         // Minutes published to all members, but meeting invite/agenda/location/RSVP remain restricted
@@ -208,8 +239,8 @@ meetingRoutes.get("/", async (c) => {
         canViewResponses: isManager,
         myRsvp: myInv?.rsvpStatus ?? null,
         mySeenAt: myInv?.seenAt ?? null,
-        inviteeCount: m.audience === "selected" ? (inviteeIdsByMeeting.get(m.id)?.length ?? 0) : undefined,
-        ...(isManager ? { responseSummary: counts } : {}),
+        inviteeCount: eligibleTotal,
+        ...(isManager ? { responseSummary: { ...counts, total: eligibleTotal } } : {}),
         ...(inviteeUserIds !== undefined ? { inviteeUserIds } : {}),
       };
     })
@@ -276,7 +307,11 @@ meetingRoutes.get("/:id", async (c) => {
 
   const isInvited = Boolean(myInv);
   const fullAccess = canViewFullMeeting(m, auth, isInvited);
-  if (!fullAccess && !m.publishMinutesToAll) {
+  const canSeePublishedMinutes =
+    Boolean(m.publishMinutesToAll) &&
+    m.status === "completed" &&
+    Boolean((m.minutes || "").trim());
+  if (!fullAccess && !canSeePublishedMinutes) {
     return c.json({ error: "NOT_FOUND", message: "Meeting not found" }, 404);
   }
 
@@ -388,7 +423,7 @@ meetingRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
       );
     }
     const validMembers = await db
-      .select({ userId: societyMembers.userId })
+      .select({ userId: societyMembers.userId, role: societyMembers.role })
       .from(societyMembers)
       .innerJoin(users, eq(societyMembers.userId, users.id))
       .where(
@@ -398,6 +433,13 @@ meetingRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
           eq(users.status, "active"),
         ),
       );
+    const hasTenant = validMembers.some((m) => m.role === "tenant");
+    if (hasTenant) {
+      return c.json(
+        { error: "BAD_REQUEST", message: "Tenants cannot be invited to meetings." },
+        400,
+      );
+    }
     selectedUserIds = Array.from(new Set(validMembers.map((m) => m.userId)));
     if (selectedUserIds.length === 0) {
       return c.json(
@@ -414,7 +456,16 @@ meetingRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
 
   const id = newId();
   const now = nowIso();
-  const publishMinutesToAll = audience !== "all" ? Boolean(body.publishMinutesToAll) : false;
+  const createStatus = body.status ?? "scheduled";
+  const createMinutes = body.minutes?.trim() || "";
+  if (body.publishMinutesToAll && audience !== "all" && (createStatus !== "completed" || !createMinutes)) {
+    return c.json(
+      { error: "BAD_REQUEST", message: "Minutes can only be published to all after the meeting is Completed with minutes written." },
+      400,
+    );
+  }
+  const publishMinutesToAll =
+    audience !== "all" && createStatus === "completed" && Boolean(createMinutes) && Boolean(body.publishMinutesToAll);
 
   await db.insert(meetings).values({
     id,
@@ -495,17 +546,27 @@ meetingRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
       void pushJob;
     }
   } else {
-    const pushJob = sendPushToSociety(
-      c.env,
-      auth.societyId,
-      {
-        title: `${meetingType.toUpperCase()} Meeting: ${title}`,
-        body: `${meetingDate}${meetingTime ? ` · ${meetingTime}` : ""} · ${body.location?.trim() || "Society Clubhouse"}`,
-        url: "/meetings",
-        tag: `meeting-${id}`,
-      },
-      auth.sub,
-    );
+    const eligible = await db
+      .select({ userId: societyMembers.userId })
+      .from(societyMembers)
+      .innerJoin(users, eq(societyMembers.userId, users.id))
+      .where(
+        and(
+          eq(societyMembers.societyId, auth.societyId),
+          eq(users.status, "active"),
+          sql`${societyMembers.role} != 'tenant'`,
+          or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now)),
+        ),
+      );
+    const eligibleIds = Array.from(new Set(eligible.map((m) => m.userId)));
+    inviteeCount = eligibleIds.length;
+    const pushTargets = eligibleIds.filter((uid) => uid !== auth.sub);
+    const pushJob = sendPushToUsers(c.env, auth.societyId, pushTargets, {
+      title: `${meetingType.toUpperCase()} Meeting: ${title}`,
+      body: `${meetingDate}${meetingTime ? ` · ${meetingTime}` : ""} · ${body.location?.trim() || "Society Clubhouse"}`,
+      url: "/meetings",
+      tag: `meeting-${id}`,
+    });
     try {
       c.executionCtx.waitUntil(pushJob);
     } catch {
@@ -595,7 +656,7 @@ meetingRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
       }
     } else {
       const validMembers = await db
-        .select({ userId: societyMembers.userId })
+        .select({ userId: societyMembers.userId, role: societyMembers.role })
         .from(societyMembers)
         .innerJoin(users, eq(societyMembers.userId, users.id))
         .where(
@@ -605,11 +666,33 @@ meetingRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
             eq(users.status, "active"),
           ),
         );
+      if (validMembers.some((m) => m.role === "tenant")) {
+        return c.json(
+          { error: "BAD_REQUEST", message: "Tenants cannot be invited to meetings." },
+          400,
+        );
+      }
       selectedUserIds = Array.from(new Set(validMembers.map((m) => m.userId)));
       if (selectedUserIds.length === 0) {
         return c.json({ error: "BAD_REQUEST", message: "No valid active members selected" }, 400);
       }
     }
+  }
+
+  if (existing.status === "completed" && body.status !== undefined && body.status !== "completed") {
+    return c.json(
+      { error: "CONFLICT", message: "Completed meetings cannot be changed back via Edit. Use Reopen with a reason." },
+      409,
+    );
+  }
+
+  const nextStatus = body.status ?? existing.status;
+  const nextMinutes = body.minutes !== undefined ? body.minutes.trim() : (existing.minutes ?? "");
+  if (body.publishMinutesToAll === true && nextAudience !== "all" && (nextStatus !== "completed" || !nextMinutes)) {
+    return c.json(
+      { error: "BAD_REQUEST", message: "Minutes can only be published to all after the meeting is Completed with minutes written." },
+      400,
+    );
   }
 
   const now = nowIso();
@@ -639,7 +722,10 @@ meetingRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
     updates.attendeesCount = Math.max(0, Number(body.attendeesCount || 0));
   }
   if (body.publishMinutesToAll !== undefined || nextAudience === "all") {
-    updates.publishMinutesToAll = nextAudience === "all" ? false : Boolean(body.publishMinutesToAll);
+    updates.publishMinutesToAll =
+      nextAudience === "all" || nextStatus !== "completed" || !nextMinutes
+        ? false
+        : Boolean(body.publishMinutesToAll);
   }
   if (body.attachmentKey !== undefined) {
     updates.attachmentKey =
@@ -882,6 +968,7 @@ meetingRoutes.get("/:id/responses", async (c) => {
     return c.json({ error: "FORBIDDEN", message: "Only creator, Chairman, or Secretary can view responses" }, 403);
   }
 
+  const now = nowIso();
   const [invRows, memberRows] = await Promise.all([
     db
       .select({
@@ -901,7 +988,13 @@ meetingRoutes.get("/:id/responses", async (c) => {
       .from(societyMembers)
       .innerJoin(users, eq(societyMembers.userId, users.id))
       .leftJoin(flats, eq(societyMembers.flatId, flats.id))
-      .where(eq(societyMembers.societyId, auth.societyId)),
+      .where(
+        and(
+          eq(societyMembers.societyId, auth.societyId),
+          eq(users.status, "active"),
+          or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now)),
+        ),
+      ),
   ]);
 
   const memberMap = new Map<string, { userId: string; name: string; role: string; flatNo: string | null }>();
@@ -918,7 +1011,9 @@ meetingRoutes.get("/:id/responses", async (c) => {
       .filter((mr) => MEETING_COMMITTEE_ROLES.includes(mr.role as Role))
       .map((mr) => mr.userId);
   } else {
-    targetUserIds = invRows.map((i) => i.userId);
+    targetUserIds = Array.from(memberMap.values())
+      .filter((mr) => mr.role !== "tenant")
+      .map((mr) => mr.userId);
   }
 
   const responses = targetUserIds.map((uid) => {

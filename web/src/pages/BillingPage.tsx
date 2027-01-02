@@ -249,13 +249,20 @@ export default function BillingPage() {
     }
   }
 
+  function getBillBreakdown(b: Bill) {
+    const grandTotal = b.totalPaise + b.arrearsPaise + b.interestPaise;
+    const advanceApplied = Math.max(0, Math.min(b.advanceAppliedPaise ?? 0, b.paidPaise));
+    const directPaid = Math.max(0, b.paidPaise - advanceApplied);
+    const due = Math.max(0, grandTotal - advanceApplied - directPaid);
+    return { grandTotal, advanceApplied, directPaid, due };
+  }
+
   function openPayModal(bill: Bill) {
-    const due = Math.max(
-      0,
-      bill.totalPaise + bill.arrearsPaise + bill.interestPaise - bill.paidPaise,
-    );
+    const { due } = getBillBreakdown(bill);
+    const hasUpi = Boolean(society?.upiId);
+    const hasBank = Boolean(society?.bankDetails?.accountNo);
     setPayTarget(bill);
-    setPayMethod("upi");
+    setPayMethod(!hasUpi && hasBank ? "bank" : "upi");
     setPayAmount(String(Math.round(due / 100)));
     setPayUtr("");
     setPayProofKey(null);
@@ -767,24 +774,37 @@ export default function BillingPage() {
             </div>
           )}
 
-          {!isCommittee && totalPendingPaise > 0 && (society?.upiId || society?.bankDetails?.accountNo) && (
+          {!isCommittee && totalPendingPaise > 0 && (society?.upiId || society?.bankDetails?.accountNo) && (() => {
+            const hasUpi = Boolean(society?.upiId);
+            const hasBank = Boolean(society?.bankDetails?.accountNo);
+            const sampleMonth = new Date().toLocaleDateString("en-IN", { month: "short" }).toLowerCase();
+            const sampleFlat = bills[0]?.flatNo || "202";
+            const amtFormatted = formatNumber(totalPendingPaise / 100, useLangStore.getState().lang);
+            return (
             <div className="space-y-3 rounded-2xl bg-indigo-50 p-4 text-sm ring-1 ring-indigo-200 dark:bg-indigo-500/10 dark:ring-indigo-500/30">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="font-bold text-indigo-950 dark:text-indigo-200">
-                    {t("billing.payViaUpi", { amount: formatNumber(totalPendingPaise / 100, useLangStore.getState().lang) })}
+                    {!hasUpi && hasBank
+                      ? `Pay via Bank Transfer (₹${amtFormatted})`
+                      : t("billing.payViaUpi", { amount: amtFormatted })}
                   </p>
-                  {society?.upiId && (
+                  {hasUpi && (
                     <p className="mt-0.5 text-xs text-indigo-800 dark:text-indigo-300">
-                      {t("billing.upiInstructions", { upiId: society.upiId })}
+                      {t("billing.upiInstructions", { upiId: society!.upiId! })}
+                    </p>
+                  )}
+                  {hasBank && (
+                    <p className="mt-0.5 text-xs text-indigo-800 dark:text-indigo-300">
+                      Write note: <code className="rounded bg-white/80 px-1.5 py-0.5 font-mono font-semibold text-indigo-900 dark:bg-indigo-500/20 dark:text-indigo-100">{sampleMonth} {sampleFlat}</code> (example: <code className="font-mono">jan 202</code>)
                     </p>
                   )}
                 </div>
-                {society?.upiId && (
+                {hasUpi && (
                   <button
                     type="button"
                     onClick={() => {
-                      navigator.clipboard.writeText(society.upiId || "");
+                      navigator.clipboard.writeText(society?.upiId || "");
                       setCopiedUpi(true);
                       toast.success(t("billing.upiCopied"));
                       setTimeout(() => setCopiedUpi(false), 2000);
@@ -796,7 +816,7 @@ export default function BillingPage() {
                   </button>
                 )}
               </div>
-              {society?.bankDetails?.accountNo && (
+              {hasBank && society?.bankDetails && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-indigo-200/70 pt-2.5 text-xs text-indigo-900 dark:border-indigo-500/30 dark:text-indigo-200">
                   <div className="space-y-0.5">
                     <p className="font-semibold">{t("billing.bankTransferTitle")}</p>
@@ -840,7 +860,8 @@ export default function BillingPage() {
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* Filters */}
           {bills.length > 0 && (
@@ -962,43 +983,32 @@ export default function BillingPage() {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5 text-xs dark:bg-slate-800/70">
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500 dark:text-slate-400">{t("billing.base")}</span>
-                          <span className="font-semibold text-slate-900 dark:text-white">
-                            {formatCurrency(b.totalPaise, useLangStore.getState().lang)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500 dark:text-slate-400">{t("billing.paidAmount")}</span>
-                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                            {formatCurrency(b.paidPaise, useLangStore.getState().lang)}
-                          </span>
-                        </div>
-                        {b.arrearsPaise > 0 && (
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-500 dark:text-slate-400">{t("billing.arrears")}</span>
-                            <span className="font-semibold text-amber-700 dark:text-amber-400">
-                              {formatCurrency(b.arrearsPaise, useLangStore.getState().lang)}
-                            </span>
-                          </div>
-                        )}
-                        {b.interestPaise > 0 && (
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-500 dark:text-slate-400">{t("billing.penalty")}</span>
-                            <span className="font-semibold text-rose-600 dark:text-rose-400">
-                              +{formatCurrency(b.interestPaise, useLangStore.getState().lang)}
-                            </span>
-                          </div>
-                        )}
-                        {(b.advanceAppliedPaise ?? 0) > 0 && (
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-500 dark:text-slate-400">{t("billing.advanceAdjusted")}</span>
-                            <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                              -{formatCurrency(b.advanceAppliedPaise ?? 0, useLangStore.getState().lang)}
-                            </span>
-                          </div>
-                        )}
+                      <div className="rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-800/70">
+                        {(() => {
+                          const { advanceApplied, directPaid } = getBillBreakdown(b);
+                          const activeLang = useLangStore.getState().lang;
+                          const parts: Array<{ label: string; cls: string }> = [];
+                          if (b.arrearsPaise > 0) parts.push({ label: `${t("billing.arrears")} +${formatCurrency(b.arrearsPaise, activeLang)}`, cls: "text-amber-700 dark:text-amber-400" });
+                          if (b.interestPaise > 0) parts.push({ label: `${t("billing.penalty")} +${formatCurrency(b.interestPaise, activeLang)}`, cls: "font-medium text-rose-600 dark:text-rose-400" });
+                          if (advanceApplied > 0) parts.push({ label: `${t("billing.advanceAdjusted")} −${formatCurrency(advanceApplied, activeLang)}`, cls: "font-medium text-indigo-600 dark:text-indigo-400" });
+                          if (directPaid > 0) parts.push({ label: `${t("billing.paidAmount")} −${formatCurrency(directPaid, activeLang)}`, cls: "font-medium text-emerald-700 dark:text-emerald-400" });
+                          return (
+                            <>
+                              <div className="text-xs font-medium tabular-nums text-slate-800 dark:text-slate-100">
+                                {t("billing.base")} {formatCurrency(b.totalPaise, activeLang)}
+                              </div>
+                              {parts.length > 0 && (
+                                <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                                  {parts.map((pt, i) => (
+                                    <span key={pt.label} className={pt.cls}>
+                                      {i > 0 ? "· " : ""}{pt.label}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
 
                       {canPay && (
@@ -1094,32 +1104,30 @@ export default function BillingPage() {
                             </div>
                           </td>
                           <td className="px-4 py-3.5">
-                            <div className="text-xs font-medium tabular-nums text-slate-700 dark:text-slate-200">
-                              {t("billing.base")} {formatCurrency(b.totalPaise, activeLang)}
-                            </div>
-                            {(b.arrearsPaise > 0 ||
-                              b.interestPaise > 0 ||
-                              (b.advanceAppliedPaise ?? 0) > 0) && (
-                              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                                {b.arrearsPaise > 0 && (
-                                  <span>
-                                    {t("billing.arrears")} +{formatCurrency(b.arrearsPaise, activeLang)}
-                                  </span>
-                                )}
-                                {b.interestPaise > 0 && (
-                                  <span className="font-medium text-rose-600 dark:text-rose-400">
-                                    {b.arrearsPaise > 0 ? "· " : ""}
-                                    {t("billing.penalty")} +{formatCurrency(b.interestPaise, activeLang)}
-                                  </span>
-                                )}
-                                {(b.advanceAppliedPaise ?? 0) > 0 && (
-                                  <span className="font-medium text-indigo-600 dark:text-indigo-400">
-                                    {b.arrearsPaise > 0 || b.interestPaise > 0 ? "· " : ""}
-                                    {t("billing.advanceAdjusted")} −{formatCurrency(b.advanceAppliedPaise ?? 0, activeLang)}
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                            {(() => {
+                              const { advanceApplied, directPaid } = getBillBreakdown(b);
+                              const parts: Array<{ label: string; cls: string }> = [];
+                              if (b.arrearsPaise > 0) parts.push({ label: `${t("billing.arrears")} +${formatCurrency(b.arrearsPaise, activeLang)}`, cls: "" });
+                              if (b.interestPaise > 0) parts.push({ label: `${t("billing.penalty")} +${formatCurrency(b.interestPaise, activeLang)}`, cls: "font-medium text-rose-600 dark:text-rose-400" });
+                              if (advanceApplied > 0) parts.push({ label: `${t("billing.advanceAdjusted")} −${formatCurrency(advanceApplied, activeLang)}`, cls: "font-medium text-indigo-600 dark:text-indigo-400" });
+                              if (directPaid > 0) parts.push({ label: `${t("billing.paidAmount")} −${formatCurrency(directPaid, activeLang)}`, cls: "font-medium text-emerald-700 dark:text-emerald-400" });
+                              return (
+                                <>
+                                  <div className="text-xs font-medium tabular-nums text-slate-700 dark:text-slate-200">
+                                    {t("billing.base")} {formatCurrency(b.totalPaise, activeLang)}
+                                  </div>
+                                  {parts.length > 0 && (
+                                    <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                                      {parts.map((pt, i) => (
+                                        <span key={pt.label} className={pt.cls}>
+                                          {i > 0 ? "· " : ""}{pt.label}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3.5 text-right text-sm font-bold tabular-nums text-slate-900 dark:text-white">
                             {formatCurrency(due, activeLang)}

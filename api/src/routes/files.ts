@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
 import { complaints, payments } from "../db/schema";
+import { writeAuditLog } from "../lib/audit";
 import { newId } from "../lib/ids";
 import { requireAuth } from "../middleware/auth";
 import { COMMITTEE_ROLES, type AppVariables, type Env } from "../types";
@@ -47,8 +48,11 @@ fileRoutes.post("/upload", async (c) => {
   if (folder === "notices" && auth.role !== "chairman" && auth.role !== "secretary") {
     return c.json({ error: "FORBIDDEN", message: "Only Chairman or Secretary can upload notice files" }, 403);
   }
-  if ((folder === "letterhead" || folder === "seal") && auth.role !== "chairman" && auth.role !== "secretary") {
-    return c.json({ error: "FORBIDDEN", message: "Only Chairman or Secretary can upload letterhead or seal images" }, 403);
+  if (folder === "seal" && auth.role !== "chairman") {
+    return c.json({ error: "FORBIDDEN", message: "Only Chairman can upload or replace the society seal" }, 403);
+  }
+  if (folder === "letterhead" && auth.role !== "chairman" && auth.role !== "secretary") {
+    return c.json({ error: "FORBIDDEN", message: "Only Chairman or Secretary can upload letterhead images" }, 403);
   }
   if (folder === "signatures" && !COMMITTEE_ROLES.includes(auth.role)) {
     return c.json({ error: "FORBIDDEN", message: "Only office bearers can upload signature images" }, 403);
@@ -98,7 +102,25 @@ fileRoutes.post("/upload", async (c) => {
   const key = `societies/${auth.societyId}/${folder}/${newId()}.${ext}`;
   await c.env.BUCKET.put(key, buf, {
     httpMetadata: { contentType: file.type },
+    customMetadata: {
+      societyId: auth.societyId,
+      userId: auth.sub,
+      uploaderRole: auth.role,
+      flatId: auth.flatId || "",
+    },
   });
+
+  if (folder === "seal" || folder === "signatures" || folder === "letterhead") {
+    const db = drizzle(c.env.DB);
+    await writeAuditLog(db, {
+      societyId: auth.societyId,
+      userId: auth.sub,
+      action: "document.asset_upload",
+      entity: "letterhead_asset",
+      entityId: key,
+      diff: { actorRole: auth.role, note: folder },
+    });
+  }
 
   return c.json({ key }, 201);
 });

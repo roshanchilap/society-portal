@@ -115,6 +115,18 @@ directoryRoutes.patch("/society", requireRole("chairman"), async (c) => {
         accountNo: (body.bankDetails.accountNo || "").trim(),
         ifsc: (body.bankDetails.ifsc || "").trim().toUpperCase(),
       };
+      if (nextBd.accountNo && !/^\d{9,18}$/.test(nextBd.accountNo)) {
+        return c.json(
+          { error: "BAD_REQUEST", message: "Bank account number must be 9 to 18 digits." },
+          400,
+        );
+      }
+      if (nextBd.ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(nextBd.ifsc)) {
+        return c.json(
+          { error: "BAD_REQUEST", message: "Invalid IFSC code format (expected e.g. SBIN0001234)." },
+          400,
+        );
+      }
       if (nextBd.accountName || nextBd.bankName || nextBd.accountNo || nextBd.ifsc) {
         parsedSettings.bankDetails = nextBd;
       } else {

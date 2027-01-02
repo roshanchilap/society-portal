@@ -92,7 +92,10 @@ function statusLabel(status: string): { text: string; cls: string } {
   }
 }
 
-async function loadAssetsForSnapshot(snapshot: LetterSnapshot): Promise<LetterImageAssets> {
+async function loadAssetsForSnapshot(
+  snapshot: LetterSnapshot,
+  strict = false,
+): Promise<LetterImageAssets> {
   const lh = snapshot.letterhead;
   const [logoDataUrl, watermarkDataUrl, sealDataUrl, chairmanSigDataUrl, secretarySigDataUrl] =
     await Promise.all([
@@ -102,6 +105,19 @@ async function loadAssetsForSnapshot(snapshot: LetterSnapshot): Promise<LetterIm
       fetchProtectedAsDataUrl(lh.signatures?.chairman),
       fetchProtectedAsDataUrl(lh.signatures?.secretary),
     ]);
+  if (strict) {
+    const missing: string[] = [];
+    if (lh.logoKey && !logoDataUrl) missing.push("building logo");
+    if (lh.watermarkKey && !watermarkDataUrl) missing.push("watermark");
+    if (lh.sealKey && !sealDataUrl) missing.push("society seal");
+    if (lh.signatures?.chairman && !chairmanSigDataUrl) missing.push("Chairman signature");
+    if (lh.signatures?.secretary && !secretarySigDataUrl) missing.push("Secretary signature");
+    if (missing.length > 0) {
+      throw new Error(
+        `Configured letterhead image(s) failed to load: ${missing.join(", ")}. PDF generation blocked to avoid issuing an incomplete letter.`,
+      );
+    }
+  }
   return { logoDataUrl, watermarkDataUrl, sealDataUrl, chairmanSigDataUrl, secretarySigDataUrl };
 }
 
@@ -149,6 +165,8 @@ export default function DocumentsPage() {
   const [rejectReason, setRejectReason] = useState("");
   const [cancelTarget, setCancelTarget] = useState<DocRequestRow | null>(null);
   const [cancelReason, setCancelReason] = useState("");
+  const [regenTarget, setRegenTarget] = useState<DocRequestRow | null>(null);
+  const [regenReason, setRegenReason] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
 
   // Preview / Print modal
@@ -195,22 +213,26 @@ export default function DocumentsPage() {
     }
   }, [isCommittee]);
 
-  async function flattenAndUploadPdf(docId: string, snapshot: LetterSnapshot): Promise<boolean> {
+  async function flattenAndUploadPdf(
+    docId: string,
+    snapshot: LetterSnapshot,
+    opts?: { regenerate?: boolean; reason?: string },
+  ): Promise<{ ok: boolean; error?: string }> {
     try {
-      const assets = await loadAssetsForSnapshot(snapshot);
+      const assets = await loadAssetsForSnapshot(snapshot, true);
       await new Promise<void>((resolve) => {
         setRenderJob({ docId, snapshot, assets });
         setTimeout(() => resolve(), 250);
       });
-      // Wait for React paint + image decode
       await new Promise((r) => setTimeout(r, 350));
-      if (!offscreenRef.current) return false;
+      if (!offscreenRef.current) return { ok: false, error: "Renderer unavailable" };
       const blob = await generateLetterPdfBlob(offscreenRef.current);
-      await uploadLetterPdf(docId, blob, snapshot.referenceNo);
-      return true;
+      await uploadLetterPdf(docId, blob, snapshot.referenceNo, opts);
+      return { ok: true };
     } catch (err) {
+      const msg = err instanceof Error ? err.message : "PDF generation failed";
       console.error("PDF generation failed:", err);
-      return false;
+      return { ok: false, error: msg };
     } finally {
       setRenderJob(null);
     }
@@ -336,16 +358,16 @@ export default function DocumentsPage() {
           }),
         },
       );
-      let pdfOk = false;
+      let pdfRes: { ok: boolean; error?: string } = { ok: false };
       if (res.request.letterSnapshotJson) {
         const snap = JSON.parse(res.request.letterSnapshotJson) as LetterSnapshot;
-        pdfOk = await flattenAndUploadPdf(res.request.id, snap);
+        pdfRes = await flattenAndUploadPdf(res.request.id, snap);
       }
-      toast.success(
-        pdfOk
-          ? `Letter ${res.request.referenceNo} issued & PDF saved`
-          : `Letter ${res.request.referenceNo} issued (use View / Print if PDF upload skipped)`,
-      );
+      if (pdfRes.ok) {
+        toast.success(`Letter ${res.request.referenceNo} issued & PDF saved`);
+      } else {
+        toast.error(pdfRes.error || `Letter ${res.request.referenceNo} issued, but PDF save failed`);
+      }
       setApproveTarget(null);
       await loadRequests();
     } catch (err) {
@@ -409,17 +431,19 @@ export default function DocumentsPage() {
     }
   }
 
-  async function handleRegeneratePdf(row: DocRequestRow) {
+  async function handleRegeneratePdf(row: DocRequestRow, opts?: { regenerate?: boolean; reason?: string }) {
     if (!row.letterSnapshotJson) return;
     setBusyId(row.id);
     try {
       const snapshot = JSON.parse(row.letterSnapshotJson) as LetterSnapshot;
-      const ok = await flattenAndUploadPdf(row.id, snapshot);
-      if (ok) {
-        toast.success("PDF generated & saved to society storage");
+      const res = await flattenAndUploadPdf(row.id, snapshot, opts);
+      if (res.ok) {
+        toast.success(opts?.regenerate ? "PDF regenerated as new version" : "PDF generated & saved to society storage");
+        setRegenTarget(null);
+        setRegenReason("");
         await loadRequests();
       } else {
-        toast.error("PDF generation failed — use Print / Save PDF instead");
+        toast.error(res.error || "PDF generation failed — use Print / Save PDF instead");
       }
     } finally {
       setBusyId(null);
@@ -500,7 +524,7 @@ export default function DocumentsPage() {
             const canApproveRow =
               (row.status === "pending_review" || row.status === "reviewed") &&
               !isOwnRequest &&
-              (role === "chairman" || role === "secretary" || role === "treasurer");
+              role === "chairman";
             return (
               <div
                 key={row.id}
@@ -594,7 +618,7 @@ export default function DocumentsPage() {
                         Reject
                       </button>
                     )}
-                    {row.pdfKey && (
+                    {row.pdfKey && (row.status !== "cancelled" || isCommittee) && (
                       <button
                         type="button"
                         onClick={() =>
@@ -608,7 +632,7 @@ export default function DocumentsPage() {
                         Download PDF
                       </button>
                     )}
-                    {row.letterSnapshotJson && (
+                    {row.letterSnapshotJson && (row.status !== "cancelled" || isCommittee) && (
                       <button
                         type="button"
                         disabled={busyId === row.id}
@@ -628,6 +652,20 @@ export default function DocumentsPage() {
                       >
                         <RefreshCw className={`h-3.5 w-3.5 ${busyId === row.id ? "animate-spin" : ""}`} />
                         Save PDF
+                      </button>
+                    )}
+                    {role === "chairman" && row.status === "approved" && row.pdfKey && row.letterSnapshotJson && (
+                      <button
+                        type="button"
+                        disabled={busyId === row.id}
+                        onClick={() => {
+                          setRegenTarget(row);
+                          setRegenReason("");
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Regenerate PDF
                       </button>
                     )}
                     {canReview && row.status === "approved" && (
@@ -988,6 +1026,50 @@ export default function DocumentsPage() {
               className="rounded-xl bg-rose-600 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-700"
             >
               Reject Request
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Regenerate Issued PDF Modal (Chairman only) */}
+      <Modal
+        open={Boolean(regenTarget)}
+        onClose={() => setRegenTarget(null)}
+        title={`Regenerate PDF (${regenTarget?.referenceNo || ""})`}
+        subtitle="Creates a new immutable version and preserves the previous PDF hash & version in audit history"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (regenTarget) void handleRegeneratePdf(regenTarget, { regenerate: true, reason: regenReason });
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className={labelCls}>Regeneration Reason *</label>
+            <textarea
+              required
+              rows={3}
+              value={regenReason}
+              onChange={(e) => setRegenReason(e.target.value)}
+              placeholder="e.g. Updated building logo / corrected signature scan"
+              className={inputCls}
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRegenTarget(null)}
+              className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              Back
+            </button>
+            <button
+              type="submit"
+              disabled={Boolean(busyId)}
+              className="rounded-xl bg-amber-600 px-5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              Regenerate New Version
             </button>
           </div>
         </form>

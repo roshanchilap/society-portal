@@ -782,8 +782,19 @@ reconciliationRoutes.post("/import", async (c) => {
       let candidateFlatsJson: string | null = null;
       let ignoreReason: string | null = null;
 
-      // 1. EXACT: UTR matches a submitted payment in same society
-      const utrMatch = normUtr ? submittedByUtr.get(normUtr) : undefined;
+      // 1. EXACT: UTR matches a submitted payment in same society (also match bare alphanumeric bank refs inside narration)
+      let utrMatch = normUtr ? submittedByUtr.get(normUtr) : undefined;
+      if (!utrMatch && r.narration) {
+        const upperNarrForRef = r.narration.toUpperCase();
+        for (const [subRef, subPay] of submittedByUtr.entries()) {
+          if (subRef.length < 6) continue;
+          const refRe = new RegExp(`(?:^|[^A-Z0-9])${escapeRegex(subRef.toUpperCase())}(?=$|[^A-Z0-9])`);
+          if (refRe.test(upperNarrForRef)) {
+            utrMatch = subPay;
+            break;
+          }
+        }
+      }
       if (utrMatch) {
         if (utrMatch.amountPaise === r.amountPaise) {
           matchStatus = "suggested";
@@ -829,7 +840,9 @@ reconciliationRoutes.post("/import", async (c) => {
         const candidates = new Set<string>();
 
         for (const f of societyFlats) {
-          const flatRe = new RegExp(`\\b${escapeRegex(f.flatNo.toUpperCase())}\\b`);
+          const flatToken = escapeRegex(f.flatNo.toUpperCase());
+          // Match "101", "jan 101", "F101", "F-101", "FLAT 101", "FLAT101" without matching "1010" or "1101"
+          const flatRe = new RegExp(`(?:^|[^A-Z0-9])(?:F(?:LAT)?[-\\s]*)?${flatToken}(?=$|[^A-Z0-9])`);
           const flatOut = outstandingByFlat.get(f.id) ?? 0;
           const subMatch = (submittedByFlat.get(f.id) ?? []).some(
             (p) => p.amountPaise === r.amountPaise,

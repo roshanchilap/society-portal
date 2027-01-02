@@ -942,17 +942,26 @@ export default function MeetingsPage() {
                 <label className={labelCls}>Status</label>
                 <select
                   value={status}
+                  disabled={editing?.status === "completed"}
                   onChange={(e) => {
                     const nextStatus = e.target.value as "scheduled" | "completed" | "cancelled";
                     setStatus(nextStatus);
-                    if (nextStatus !== "completed") setAttendeesCount("0");
+                    if (nextStatus !== "completed") {
+                      setAttendeesCount("0");
+                      setPublishMinutesToAll(false);
+                    }
                   }}
-                  className={inputCls}
+                  className={`${inputCls} disabled:opacity-60`}
                 >
                   <option value="scheduled">Scheduled</option>
                   <option value="completed">Completed</option>
                   <option value="cancelled">Cancelled</option>
                 </select>
+                {editing?.status === "completed" && (
+                  <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                    Use the Reopen button on the card to revert a completed meeting.
+                  </p>
+                )}
               </div>
               {status === "completed" && (
                 <div>
@@ -1015,6 +1024,9 @@ export default function MeetingsPage() {
                     {t("meetings.selectedCount", { count: selectedUserIds.length })}
                   </span>
                 </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Tenants cannot open meetings and are excluded from this picker.
+                </p>
                 <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100 dark:border-slate-700 dark:divide-slate-800">
                   {filteredMembers.map((mem) => (
                     <label
@@ -1042,10 +1054,15 @@ export default function MeetingsPage() {
             )}
 
             {audience !== "all" && (
-              <label className="flex cursor-pointer items-start gap-2 rounded-lg bg-slate-50 p-2.5 text-xs dark:bg-slate-800/60">
+              <label
+                className={`flex items-start gap-2 rounded-lg bg-slate-50 p-2.5 text-xs dark:bg-slate-800/60 ${
+                  status === "completed" && minutes.trim() ? "cursor-pointer" : "cursor-not-allowed opacity-60"
+                }`}
+              >
                 <input
                   type="checkbox"
-                  checked={publishMinutesToAll}
+                  disabled={status !== "completed" || !minutes.trim()}
+                  checked={status === "completed" && Boolean(minutes.trim()) && publishMinutesToAll}
                   onChange={(e) => setPublishMinutesToAll(e.target.checked)}
                   className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                 />
@@ -1054,7 +1071,9 @@ export default function MeetingsPage() {
                     {t("meetings.publishMinutes")}
                   </span>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {t("meetings.publishMinutesHint")}
+                    {status === "completed" && minutes.trim()
+                      ? t("meetings.publishMinutesHint")
+                      : "Available only after meeting is marked Completed with minutes written."}
                   </span>
                 </span>
               </label>

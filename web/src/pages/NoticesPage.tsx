@@ -18,6 +18,7 @@ interface Notice {
   body: string;
   category: string;
   audience: string;
+  inviteeUserIds?: string[];
   attachmentKey?: string | null;
   pinned?: boolean;
   expiresAt?: string | null;
@@ -27,6 +28,13 @@ interface Notice {
   readCount?: number;
   totalMembers?: number;
   isRead?: boolean;
+}
+
+interface MemberOption {
+  userId: string;
+  name: string;
+  role: string;
+  flatNo: string | null;
 }
 
 interface NoticeReaders {
@@ -52,6 +60,10 @@ export default function NoticesPage() {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [category, setCategory] = useState("general");
+  const [audience, setAudience] = useState<"all" | "committee" | "selected">("all");
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [memberOptions, setMemberOptions] = useState<MemberOption[]>([]);
+  const [memberSearch, setMemberSearch] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
   const [attachmentKey, setAttachmentKey] = useState<string | null>(null);
   const [readersModal, setReadersModal] = useState<{ title: string; data: NoticeReaders } | null>(
@@ -101,11 +113,24 @@ export default function NoticesPage() {
     }
   }
 
+  async function ensureMemberOptions() {
+    if (!canManageNotices || memberOptions.length > 0) return;
+    try {
+      const res = await apiRequest<{ members: MemberOption[] }>("/notices/members");
+      setMemberOptions(res.members);
+    } catch {
+      // handled gracefully
+    }
+  }
+
   function openCreate() {
     setEditingNotice(null);
     setTitle("");
     setBody("");
     setCategory("general");
+    setAudience("all");
+    setSelectedUserIds([]);
+    setMemberSearch("");
     setExpiresAt("");
     setAttachmentKey(null);
     setShowForm(true);
@@ -116,6 +141,11 @@ export default function NoticesPage() {
     setTitle(n.title);
     setBody(n.body);
     setCategory(n.category);
+    const nextAud = n.audience === "committee" || n.audience === "selected" ? n.audience : "all";
+    setAudience(nextAud);
+    setSelectedUserIds(n.inviteeUserIds ?? []);
+    setMemberSearch("");
+    if (nextAud === "selected") void ensureMemberOptions();
     setExpiresAt(n.expiresAt || "");
     setAttachmentKey(n.attachmentKey || null);
     setShowForm(true);
@@ -123,35 +153,38 @@ export default function NoticesPage() {
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
+    if (audience === "selected" && selectedUserIds.length === 0) {
+      toast.error("Select at least 1 member for a selected-members notice");
+      return;
+    }
     try {
+      const payload = {
+        title,
+        body,
+        category,
+        audience,
+        ...(audience === "selected" ? { inviteeUserIds: selectedUserIds } : {}),
+        attachmentKey,
+        expiresAt: expiresAt || null,
+      };
       if (editingNotice) {
         await apiRequest(`/notices/${editingNotice.id}`, {
           method: "PATCH",
-          body: JSON.stringify({
-            title,
-            body,
-            category,
-            attachmentKey,
-            expiresAt: expiresAt || null,
-          }),
+          body: JSON.stringify(payload),
         });
         toast.success(t("notices.toastUpdated"));
       } else {
         await apiRequest("/notices", {
           method: "POST",
-          body: JSON.stringify({
-            title,
-            body,
-            category,
-            attachmentKey,
-            expiresAt: expiresAt || null,
-          }),
+          body: JSON.stringify(payload),
         });
         toast.success(t("notices.toastPublished"));
       }
       setEditingNotice(null);
       setTitle("");
       setBody("");
+      setAudience("all");
+      setSelectedUserIds([]);
       setExpiresAt("");
       setAttachmentKey(null);
       setShowForm(false);
@@ -263,6 +296,87 @@ export default function NoticesPage() {
               </select>
             </div>
           </div>
+          <div className="space-y-2 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+            <label className={labelCls}>Audience</label>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {(
+                [
+                  ["all", "All members"],
+                  ["committee", "Committee only"],
+                  ["selected", "Selected members"],
+                ] as const
+              ).map(([val, lbl]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => {
+                    setAudience(val);
+                    if (val === "selected") void ensureMemberOptions();
+                  }}
+                  className={`rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                    audience === val
+                      ? "bg-indigo-600 text-white"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            {audience === "selected" && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <input
+                    value={memberSearch}
+                    onChange={(e) => setMemberSearch(e.target.value)}
+                    placeholder="Search member or flat..."
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                  />
+                  <span className="shrink-0 font-semibold text-indigo-600 dark:text-indigo-400">
+                    {selectedUserIds.length} selected
+                  </span>
+                </div>
+                <div className="max-h-40 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
+                  {memberOptions
+                    .filter((m) => {
+                      const q = memberSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        m.name.toLowerCase().includes(q) ||
+                        (m.flatNo || "").toLowerCase().includes(q)
+                      );
+                    })
+                    .map((m) => (
+                      <label
+                        key={m.userId}
+                        className="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                      >
+                        <span className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={selectedUserIds.includes(m.userId)}
+                            onChange={() =>
+                              setSelectedUserIds((prev) =>
+                                prev.includes(m.userId)
+                                  ? prev.filter((id) => id !== m.userId)
+                                  : [...prev, m.userId],
+                              )
+                            }
+                            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                          />
+                          <span className="font-medium text-slate-800 dark:text-slate-200">
+                            {m.name}
+                          </span>
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          {m.flatNo ? `Flat ${m.flatNo}` : m.role}
+                        </span>
+                      </label>
+                    ))}
+                </div>
+              </div>
+            )}
+          </div>
           <div>
             <label className={labelCls}>Valid Until (optional — leave blank for no expiry)</label>
             <input
@@ -362,6 +476,16 @@ export default function NoticesPage() {
                       <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
                         <span className="h-1.5 w-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400" />
                         {t("notices.unread")}
+                      </span>
+                    )}
+                    {n.audience === "committee" && (
+                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                        Committee only
+                      </span>
+                    )}
+                    {n.audience === "selected" && (
+                      <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
+                        Selected members
                       </span>
                     )}
                     {n.expiresAt && (

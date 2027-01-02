@@ -34,6 +34,12 @@ export const documentRoutes = new Hono<{ Bindings: Env; Variables: AppVariables 
 documentRoutes.use("*", requireAuth);
 
 const MAX_PDF_BYTES = 4 * 1024 * 1024; // 4 MB cap for flattened A4 PDF
+const OWNER_ONLY_FLAT_DOCS = new Set(["no_dues", "noc_loan", "noc_sale", "noc_rent"]);
+
+async function sha256HexBytes(buf: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 const makeBatchGuard = (db: DrizzleD1Database, societyId: string) =>
   db
@@ -177,6 +183,21 @@ documentRoutes.put("/settings", requireRole("chairman", "secretary"), async (c) 
     treasurer: validateKey(body.signatures?.treasurer, prefixSig, current.signatures.treasurer ?? null),
   };
 
+  const nextSealKey = validateKey(body.sealKey, prefixSeal, current.sealKey);
+  const sealChanged = nextSealKey !== current.sealKey;
+  const sigChairChanged = nextSigs.chairman !== (current.signatures.chairman ?? null);
+  const sigSecChanged = nextSigs.secretary !== (current.signatures.secretary ?? null);
+  const sigTreasChanged = nextSigs.treasurer !== (current.signatures.treasurer ?? null);
+
+  if (auth.role !== "chairman") {
+    if (sealChanged) {
+      return c.json({ error: "FORBIDDEN", message: "Only Chairman can upload or change the society seal." }, 403);
+    }
+    if (sigChairChanged || sigTreasChanged) {
+      return c.json({ error: "FORBIDDEN", message: "Only Chairman can update Chairman or Treasurer signatures." }, 403);
+    }
+  }
+
   const next: LetterheadSettings = {
     nameEn: body.nameEn !== undefined ? body.nameEn.trim() : current.nameEn,
     nameMr: body.nameMr !== undefined ? body.nameMr.trim() : current.nameMr,
@@ -189,7 +210,7 @@ documentRoutes.put("/settings", requireRole("chairman", "secretary"), async (c) 
     refPrefix: sanitizeRefPrefix(body.refPrefix ?? current.refPrefix, body.nameEn ?? current.nameEn),
     logoKey: validateKey(body.logoKey, prefixLh, current.logoKey),
     watermarkKey: validateKey(body.watermarkKey, prefixLh, current.watermarkKey),
-    sealKey: validateKey(body.sealKey, prefixSeal, current.sealKey),
+    sealKey: nextSealKey,
     signatures: nextSigs,
   };
 
@@ -198,6 +219,12 @@ documentRoutes.put("/settings", requireRole("chairman", "secretary"), async (c) 
     .update(societies)
     .set({ settingsJson: JSON.stringify(settingsObj) })
     .where(eq(societies.id, auth.societyId));
+
+  const signaturesChanged = [
+    ...(sigChairChanged ? ["chairman"] : []),
+    ...(sigSecChanged ? ["secretary"] : []),
+    ...(sigTreasChanged ? ["treasurer"] : []),
+  ];
 
   await writeAuditLog(db, {
     societyId: auth.societyId,
@@ -209,6 +236,8 @@ documentRoutes.put("/settings", requireRole("chairman", "secretary"), async (c) 
       actorRole: auth.role,
       refPrefix: next.refPrefix,
       fields: Object.keys(body),
+      ...(sealChanged ? { sealChanged: true } : {}),
+      ...(signaturesChanged.length > 0 ? { signaturesChanged } : {}),
     },
   });
 
@@ -270,6 +299,8 @@ documentRoutes.get("/", async (c) => {
       issuedAt: documentRequests.issuedAt,
       letterSnapshotJson: documentRequests.letterSnapshotJson,
       pdfKey: documentRequests.pdfKey,
+      pdfVersion: documentRequests.pdfVersion,
+      pdfSha256: documentRequests.pdfSha256,
       cancelledAt: documentRequests.cancelledAt,
       cancelReason: documentRequests.cancelReason,
       createdAt: documentRequests.createdAt,
@@ -394,7 +425,28 @@ documentRoutes.post("/", async (c) => {
   const language: "en" | "mr" = body.language === "mr" ? "mr" : "en";
   const db = drizzle(c.env.DB);
   const isCommittee = COMMITTEE_ROLES.includes(auth.role);
-  const resolvedFlatId = isCommittee ? body.flatId || auth.flatId : auth.flatId;
+  const isOwnerOnlyDoc = OWNER_ONLY_FLAT_DOCS.has(docType);
+
+  if (isOwnerOnlyDoc) {
+    if (auth.role === "tenant" || auth.role === "family" || !auth.flatId) {
+      return c.json(
+        { error: "FORBIDDEN", message: "Only a flat owner with an assigned flat can request No Dues or NOC letters." },
+        403,
+      );
+    }
+    if (body.flatId && body.flatId !== auth.flatId) {
+      return c.json(
+        { error: "FORBIDDEN", message: "No Dues and NOC letters can only be requested for your own flat." },
+        403,
+      );
+    }
+  }
+
+  const resolvedFlatId = isOwnerOnlyDoc
+    ? auth.flatId
+    : isCommittee
+      ? body.flatId || auth.flatId
+      : auth.flatId;
 
   if (resolvedFlatId) {
     const [flatCheck] = await db
@@ -551,21 +603,14 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
     return c.json({ error: "CONFLICT", message: "Request is already processed" }, 409);
   }
 
-  // Maker-checker: requester cannot approve own request
+  // Maker-checker: requester cannot approve own request; Chairman-only approval
   if (reqRow.requestedBy === auth.sub) {
     return c.json(
       { error: "FORBIDDEN", message: "Maker-checker rule: you cannot approve your own document request" },
       403,
     );
   }
-
-  // Only Chairman approves normal requests; Secretary/Treasurer may approve when Chairman is the requester
-  const [requesterMember] = await db
-    .select({ role: societyMembers.role })
-    .from(societyMembers)
-    .where(and(eq(societyMembers.societyId, auth.societyId), eq(societyMembers.userId, reqRow.requestedBy)))
-    .limit(1);
-  if (auth.role !== "chairman" && requesterMember?.role !== "chairman") {
+  if (auth.role !== "chairman") {
     return c.json(
       { error: "FORBIDDEN", message: "Only Chairman can approve and issue official society letters" },
       403,
@@ -774,7 +819,15 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
   const id = c.req.param("id");
   const db = drizzle(c.env.DB);
   const [reqRow] = await db
-    .select({ id: documentRequests.id, status: documentRequests.status, referenceNo: documentRequests.referenceNo })
+    .select({
+      id: documentRequests.id,
+      status: documentRequests.status,
+      referenceNo: documentRequests.referenceNo,
+      pdfKey: documentRequests.pdfKey,
+      pdfVersion: documentRequests.pdfVersion,
+      pdfSha256: documentRequests.pdfSha256,
+      pdfHistoryJson: documentRequests.pdfHistoryJson,
+    })
     .from(documentRequests)
     .where(and(eq(documentRequests.societyId, auth.societyId), eq(documentRequests.id, id)))
     .limit(1);
@@ -787,6 +840,24 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
 
   const form = await c.req.formData();
   const file = form.get("file");
+  const isRegenerate = String(form.get("regenerate") || "") === "1";
+  const reason = String(form.get("reason") || "").trim();
+
+  if (reqRow.pdfKey) {
+    if (!isRegenerate) {
+      return c.json(
+        { error: "CONFLICT", message: "Issued PDF is locked and cannot be replaced. Use Chairman regeneration with a reason." },
+        409,
+      );
+    }
+    if (auth.role !== "chairman") {
+      return c.json({ error: "FORBIDDEN", message: "Only Chairman can regenerate an issued letter PDF." }, 403);
+    }
+    if (!reason) {
+      return c.json({ error: "BAD_REQUEST", message: "Reason is required to regenerate an issued PDF." }, 400);
+    }
+  }
+
   if (!(file instanceof File)) {
     return c.json({ error: "BAD_REQUEST", message: "Missing PDF file" }, 400);
   }
@@ -810,25 +881,63 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
     return c.json({ error: "BAD_REQUEST", message: "Invalid PDF content" }, 400);
   }
 
-  const key = `societies/${auth.societyId}/letters/${id}.pdf`;
+  const sha256 = await sha256HexBytes(buf);
+  const nextVersion = Math.max(0, Number(reqRow.pdfVersion || 0)) + 1;
+  const key = `societies/${auth.societyId}/letters/${id}-v${nextVersion}.pdf`;
+  const now = nowIso();
+
+  let history: Array<Record<string, unknown>> = [];
+  try {
+    history = JSON.parse(reqRow.pdfHistoryJson || "[]") as Array<Record<string, unknown>>;
+  } catch {
+    history = [];
+  }
+  if (reqRow.pdfKey) {
+    history.push({
+      version: reqRow.pdfVersion || 1,
+      pdfKey: reqRow.pdfKey,
+      sha256: reqRow.pdfSha256 || null,
+      replacedAt: now,
+      replacedBy: auth.sub,
+      reason,
+    });
+  }
+
   await c.env.BUCKET.put(key, buf, {
     httpMetadata: { contentType: "application/pdf" },
+    customMetadata: {
+      societyId: auth.societyId,
+      referenceNo: reqRow.referenceNo || "",
+      version: String(nextVersion),
+      sha256,
+    },
   });
   await db
     .update(documentRequests)
-    .set({ pdfKey: key, updatedAt: nowIso() })
+    .set({
+      pdfKey: key,
+      pdfVersion: nextVersion,
+      pdfSha256: sha256,
+      pdfHistoryJson: JSON.stringify(history),
+      updatedAt: now,
+    })
     .where(and(eq(documentRequests.societyId, auth.societyId), eq(documentRequests.id, id)));
 
   await writeAuditLog(db, {
     societyId: auth.societyId,
     userId: auth.sub,
-    action: "document.pdf_upload",
+    action: reqRow.pdfKey ? "document.pdf_regenerate" : "document.pdf_upload",
     entity: "document_request",
     entityId: id,
-    diff: { actorRole: auth.role, referenceNo: reqRow.referenceNo },
+    diff: {
+      actorRole: auth.role,
+      referenceNo: reqRow.referenceNo,
+      note: `v${nextVersion}`,
+      ...(reason ? { reason } : {}),
+    },
   });
 
-  return c.json({ ok: true, pdfKey: key });
+  return c.json({ ok: true, pdfKey: key, pdfVersion: nextVersion, pdfSha256: sha256 });
 });
 
 documentRoutes.get("/:id/download", async (c) => {
@@ -845,6 +954,7 @@ documentRoutes.get("/:id/download", async (c) => {
       id: documentRequests.id,
       flatId: documentRequests.flatId,
       requestedBy: documentRequests.requestedBy,
+      status: documentRequests.status,
       referenceNo: documentRequests.referenceNo,
       pdfKey: documentRequests.pdfKey,
     })
@@ -861,6 +971,12 @@ documentRoutes.get("/:id/download", async (c) => {
     (auth.role !== "tenant" && auth.flatId && row.flatId === auth.flatId);
   if (!canView) {
     return c.json({ error: "FORBIDDEN", message: "Insufficient permissions" }, 403);
+  }
+  if (row.status === "cancelled" && !isCommittee) {
+    return c.json(
+      { error: "FORBIDDEN", message: "This letter has been cancelled and cannot be downloaded." },
+      403,
+    );
   }
 
   const obj = await c.env.BUCKET.get(row.pdfKey);

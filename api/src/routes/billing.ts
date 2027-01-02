@@ -935,7 +935,40 @@ billingRoutes.post("/payments", async (c) => {
     if (!rawKey.startsWith(`societies/${auth.societyId}/payments/`) || rawKey.includes("..")) {
       return c.json({ error: "BAD_REQUEST", message: "Invalid payment proof key" }, 400);
     }
+    if (c.env.BUCKET) {
+      const head = await c.env.BUCKET.head(rawKey);
+      if (!head) {
+        return c.json({ error: "BAD_REQUEST", message: "Uploaded payment screenshot not found. Please re-upload." }, 400);
+      }
+      if (!isCommittee && head.customMetadata?.flatId && head.customMetadata.flatId !== targetFlatId) {
+        return c.json({ error: "FORBIDDEN", message: "Payment screenshot belongs to another flat." }, 403);
+      }
+    }
+    const [reused] = await db
+      .select({ id: payments.id })
+      .from(payments)
+      .where(
+        and(
+          eq(payments.societyId, auth.societyId),
+          eq(payments.proofKey, rawKey),
+          sql`${payments.status} != 'rejected'`,
+        ),
+      )
+      .limit(1);
+    if (reused) {
+      return c.json(
+        { error: "CONFLICT", message: "This payment screenshot has already been used for another payment." },
+        409,
+      );
+    }
     proofKey = rawKey;
+  }
+
+  if (!utr && !proofKey && !(isCommittee && method === "cash")) {
+    return c.json(
+      { error: "BAD_REQUEST", message: "Please provide a transaction reference/UTR or upload a payment screenshot." },
+      400,
+    );
   }
 
   const id = newId();
@@ -955,7 +988,14 @@ billingRoutes.post("/payments", async (c) => {
       createdAt: nowIso(),
     });
   } catch (err) {
-    if ((err as Error).message.includes("UNIQUE constraint failed")) {
+    const errMsg = (err as Error).message || "";
+    if (errMsg.includes("UNIQUE constraint failed")) {
+      if (errMsg.includes("proof_key")) {
+        return c.json(
+          { error: "CONFLICT", message: "This payment screenshot has already been used for another payment." },
+          409,
+        );
+      }
       return c.json(
         {
           error: "CONFLICT",

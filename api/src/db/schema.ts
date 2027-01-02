@@ -289,6 +289,27 @@ export const noticeReads = sqliteTable(
   (t) => [uniqueIndex("uq_notice_read").on(t.societyId, t.noticeId, t.userId)],
 );
 
+export const noticeInvitees = sqliteTable(
+  "notice_invitees",
+  {
+    id: text("id").primaryKey(),
+    noticeId: text("notice_id")
+      .notNull()
+      .references(() => notices.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    societyId: text("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("uq_notice_invitee_pair").on(t.noticeId, t.userId),
+    index("idx_notice_invitees_society_notice").on(t.societyId, t.noticeId),
+  ],
+);
+
 export const complaints = sqliteTable(
   "complaints",
   {
@@ -790,6 +811,9 @@ export const documentRequests = sqliteTable(
     issuedAt: text("issued_at"),
     letterSnapshotJson: text("letter_snapshot_json"),
     pdfKey: text("pdf_key"),
+    pdfVersion: integer("pdf_version").notNull().default(0),
+    pdfSha256: text("pdf_sha256"),
+    pdfHistoryJson: text("pdf_history_json").notNull().default("[]"),
     cancelledBy: text("cancelled_by").references(() => users.id),
     cancelledAt: text("cancelled_at"),
     cancelReason: text("cancel_reason"),
