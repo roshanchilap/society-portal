@@ -140,9 +140,14 @@ fileRoutes.get("/view/*", async (c) => {
 
   // Per-resource authorization within the society
   const folder = key.split("/")[2];
+  // Raw official letters must NEVER be served via /api/files/view/* (even for committee);
+  // use /api/documents/:id/download which enforces cancelled-letter & ownership rules.
+  if (folder === "letters") {
+    return c.json({ error: "FORBIDDEN", message: "Use /api/documents/:id/download to access issued letters" }, 403);
+  }
   const isCommittee = COMMITTEE_ROLES.includes(auth.role);
   if (!isCommittee) {
-    if (folder === "expenses" || folder === "vendors" || folder === "seal" || folder === "signatures" || folder === "letters") {
+    if (folder === "expenses" || folder === "vendors" || folder === "seal" || folder === "signatures") {
       return c.json({ error: "FORBIDDEN", message: "Insufficient permissions" }, 403);
     }
     if (folder === "complaints") {

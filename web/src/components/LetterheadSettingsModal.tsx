@@ -20,6 +20,7 @@ interface LetterheadData {
   refPrefix: string;
   logoKey: string | null;
   watermarkKey: string | null;
+  watermarkOpacity?: number;
   sealKey: string | null;
   signatures: {
     chairman?: string | null;
@@ -51,6 +52,7 @@ export default function LetterheadSettingsModal({ open, onClose }: Props) {
     refPrefix: "CHS",
     logoKey: null,
     watermarkKey: null,
+    watermarkOpacity: 22,
     sealKey: null,
     signatures: {},
   });
@@ -62,6 +64,7 @@ export default function LetterheadSettingsModal({ open, onClose }: Props) {
       .then((res) => {
         setForm({
           ...res.letterhead,
+          watermarkOpacity: res.letterhead.watermarkOpacity ?? 22,
           signatures: res.letterhead.signatures || {},
         });
       })
@@ -140,7 +143,32 @@ export default function LetterheadSettingsModal({ open, onClose }: Props) {
         </div>
         {currentKey && (
           <div className="flex h-16 items-center justify-center rounded-lg bg-slate-50 p-1.5 dark:bg-slate-800/70">
-            <ProtectedImage fileKey={currentKey} alt={label} className="max-h-14 object-contain" zoomable={false} />
+            <ProtectedImage
+              fileKey={currentKey}
+              alt={label}
+              className="max-h-14 object-contain"
+              zoomable={false}
+            />
+          </div>
+        )}
+        {slot === "watermark" && currentKey && (
+          <div className="space-y-1 pt-1">
+            <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+              <span className="font-medium">Watermark Opacity</span>
+              <span className="font-mono font-semibold">{form.watermarkOpacity ?? 22}%</span>
+            </div>
+            <input
+              type="range"
+              min={5}
+              max={100}
+              step={5}
+              value={form.watermarkOpacity ?? 22}
+              onChange={(e) => setForm((p) => ({ ...p, watermarkOpacity: Number(e.target.value) }))}
+              className="w-full accent-indigo-600"
+            />
+            <p className="text-[10px] text-slate-400">
+              Use 20–30% for normal photos, 100% if your image is already faded.
+            </p>
           </div>
         )}
         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">

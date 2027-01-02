@@ -54,3 +54,38 @@ test("CSV direction words: Deposit credit, Cash/Cheque/Withdrawal debit", async 
   // Bare HDFC alphanumeric ref extraction
   assert.equal(extractUtrAndPayer("TRANSFER HDFC000987654321 JAN 202").utr, "HDFC000987654321");
 });
+
+test("Long single EN and MR paragraphs paginate across multiple A4 pages without losing text", async () => {
+  const outFile = join(process.cwd(), ".test-letter-pages.mjs");
+  await build({
+    entryPoints: ["src/components/LetterheadView.tsx"],
+    outfile: outFile,
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    jsx: "automatic",
+    external: ["react", "react-dom"],
+  });
+  const { paginateParagraphs } = await import(`file://${outFile.replace(/\\/g, "/")}?t=${Date.now()}`);
+  unlinkSync(outFile);
+
+  const longEn = Array(120)
+    .fill("This is a formal society letter paragraph explaining society rules and approvals in full detail.")
+    .join(" ");
+  const enPages = paginateParagraphs([longEn], false);
+  assert.ok(enPages.length >= 2, `expected EN long single paragraph >= 2 pages, got ${enPages.length}`);
+  assert.equal(enPages[0].showHeading, true);
+  assert.equal(enPages[enPages.length - 1].showSignatures, true);
+  assert.ok(enPages.slice(0, -1).every((p) => !p.showSignatures));
+  const enJoined = enPages.flatMap((p) => p.paragraphs).join(" ").replace(/\s+/g, " ").trim();
+  assert.equal(enJoined, longEn.replace(/\s+/g, " ").trim());
+
+  const longMr = Array(90)
+    .fill("याद्वारे प्रमाणित करण्यात येते की सदर सभासद संस्थेच्या नियमांचे पालन करतात.")
+    .join(" ");
+  const mrPages = paginateParagraphs([longMr], true);
+  assert.ok(mrPages.length >= 2, `expected MR long single paragraph >= 2 pages, got ${mrPages.length}`);
+  assert.equal(mrPages[mrPages.length - 1].showSignatures, true);
+  const mrJoined = mrPages.flatMap((p) => p.paragraphs).join(" ").replace(/\s+/g, " ").trim();
+  assert.equal(mrJoined, longMr.replace(/\s+/g, " ").trim());
+});

@@ -112,6 +112,9 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
       if (!entry) return null;
       return { customMetadata: entry.customMetadata };
     },
+    async delete(key) {
+      r2Store.delete(key);
+    },
   };
   const env = { DB, BUCKET, JWT_SECRET: "flows-test-secret" };
 
@@ -942,6 +945,35 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.equal(ownerADocLogin.status, 200);
   const ownerADocTok = ownerADocLogin.data.token;
 
+  // Owner role alone is NOT proof: before ownership_history row exists, No Dues must be 403
+  assert.equal(
+    (await req("/api/documents", "POST", ownerADocTok, { docType: "no_dues", reason: "No record yet" })).status,
+    403,
+  );
+  // Add active ownership_history row for ownerA on ownerAFlatId
+  sqlite
+    .prepare(
+      `INSERT INTO ownership_history (id, society_id, flat_id, user_id, start_date, end_date, note)
+       VALUES ('own-doc-a', ?, ?, ?, '2026-01-01', NULL, 'Verified owner')`,
+    )
+    .run(socId, ownerAFlatId, ownerAId);
+
+  // Add a same-flat family member — must NOT be able to view/download ownerA's No Dues/NOC
+  await req("/api/directory/members", "POST", chairToken, {
+    name: "Doc Family",
+    mobile: "8222222298",
+    role: "family",
+    flatId: ownerAFlatId,
+    password: "familypassword",
+  });
+  const docFamilyLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "8222222298",
+    password: "familypassword",
+  });
+  assert.equal(docFamilyLogin.status, 200);
+  const docFamilyTok = docFamilyLogin.data.token;
+
   await req("/api/directory/members", "POST", chairToken, {
     name: "Doc Tenant",
     mobile: "8222222299",
@@ -1021,8 +1053,17 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.equal(ownerSnap.letterhead.sealKey, undefined);
   assert.equal(ownerSnap.letterhead.signatures, undefined);
 
-  // Other owner cannot view ownerA's request
+  // Other owner & same-flat family member cannot view ownerA's NOC request
   assert.equal((await req(`/api/documents/${nocLoanReq.data.request.id}`, "GET", ownerBTok)).status, 403);
+  assert.equal((await req(`/api/documents/${nocLoanReq.data.request.id}`, "GET", docFamilyTok)).status, 403);
+
+  // Approval record saved with approvedByName, approvedByRole, approvedAt, reservedRefNo & snapshot.approval
+  assert.ok(nocApprove.data.request.approvedByName);
+  assert.equal(nocApprove.data.request.approvedByRole, "chairman");
+  assert.ok(nocApprove.data.request.approvedAt);
+  const fullNocSnap = JSON.parse(nocApprove.data.request.letterSnapshotJson);
+  assert.equal(fullNocSnap.approval.approvedByRole, "chairman");
+  assert.equal(fullNocSnap.approval.referenceNo, `SPCHS/${yearNow}/001`);
 
   // 5. Cancel issued letter locks reference number; next issued letter gets 002 (never reuses 001)
   assert.equal((await req(`/api/documents/${nocLoanReq.data.request.id}/cancel`, "POST", chairToken, {})).status, 400);
@@ -1168,7 +1209,7 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   const reopenedComm = await req(`/api/meetings/${commMtgId}`, "GET", chairToken);
   assert.equal(reopenedComm.data.meeting.publishMinutesToAll, false);
 
-  // 11. Issued PDF immutable lock, atomic concurrency, versioned regenerate & cancelled PDF blocked for ALL roles
+  // 11. Issued PDF immutable lock, mandatory ref+hash binding, R2-first verification, atomic concurrency & cancelled raw PDF blocked
   const pdfBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj<< /Type /Page >>endobj\n%%EOF\n");
   const makePdfForm = (extra = {}) => {
     const f = new FormData();
@@ -1179,10 +1220,57 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   const uploadForm = (path, token, form) =>
     app.request(path, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form }, env);
 
+  const tDocRef = tenantApprove.data.request.reservedRefNo;
+  const tDocHash = tenantApprove.data.request.snapshotSha256;
+
+  // First PDF upload WITHOUT referenceNo/snapshotSha256 rejected (400); wrong hash rejected (409)
+  assert.equal(
+    (await uploadForm(`/api/documents/${tenantDoc.data.request.id}/upload-pdf`, chairToken, makePdfForm())).status,
+    400,
+  );
+  assert.equal(
+    (
+      await uploadForm(
+        `/api/documents/${tenantDoc.data.request.id}/upload-pdf`,
+        chairToken,
+        makePdfForm({ referenceNo: tDocRef, snapshotSha256: "deadbeef" }),
+      )
+    ).status,
+    409,
+  );
+
+  // R2 upload failure leaves letter 'approved' / Pending PDF (not 'issued'), ref preserved
+  const origPut = BUCKET.put;
+  BUCKET.put = async () => {
+    throw new Error("r2_down");
+  };
+  assert.equal(
+    (
+      await uploadForm(
+        `/api/documents/${tenantDoc.data.request.id}/upload-pdf`,
+        chairToken,
+        makePdfForm({ referenceNo: tDocRef, snapshotSha256: tDocHash }),
+      )
+    ).status,
+    502,
+  );
+  BUCKET.put = origPut;
+  const stillPending = await req(`/api/documents/${tenantDoc.data.request.id}`, "GET", chairToken);
+  assert.equal(stillPending.data.request.status, "approved");
+  assert.equal(stillPending.data.request.reservedRefNo, tDocRef);
+
   // Concurrent first-upload: one 200, one 409
   const [race1, race2] = await Promise.all([
-    uploadForm(`/api/documents/${tenantDoc.data.request.id}/upload-pdf`, chairToken, makePdfForm()),
-    uploadForm(`/api/documents/${tenantDoc.data.request.id}/upload-pdf`, chairToken, makePdfForm()),
+    uploadForm(
+      `/api/documents/${tenantDoc.data.request.id}/upload-pdf`,
+      chairToken,
+      makePdfForm({ referenceNo: tDocRef, snapshotSha256: tDocHash }),
+    ),
+    uploadForm(
+      `/api/documents/${tenantDoc.data.request.id}/upload-pdf`,
+      chairToken,
+      makePdfForm({ referenceNo: tDocRef, snapshotSha256: tDocHash }),
+    ),
   ]);
   const raceStatuses = [race1.status, race2.status].sort();
   assert.deepEqual(raceStatuses, [200, 409]);
@@ -1191,14 +1279,18 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.equal(up1Json.status, "issued");
 
   // Overwrite without regenerate -> 409
-  const upDup = await uploadForm(`/api/documents/${tenantDoc.data.request.id}/upload-pdf`, chairToken, makePdfForm());
+  const upDup = await uploadForm(
+    `/api/documents/${tenantDoc.data.request.id}/upload-pdf`,
+    chairToken,
+    makePdfForm({ referenceNo: tDocRef, snapshotSha256: tDocHash }),
+  );
   assert.equal(upDup.status, 409);
 
   // Secretary cannot regenerate -> 403
   const upSecRegen = await uploadForm(
     `/api/documents/${tenantDoc.data.request.id}/upload-pdf`,
     secToken,
-    makePdfForm({ regenerate: "1", reason: "Try" }),
+    makePdfForm({ regenerate: "1", reason: "Try", referenceNo: tDocRef, snapshotSha256: tDocHash }),
   );
   assert.equal(upSecRegen.status, 403);
 
@@ -1206,7 +1298,7 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   const up2 = await uploadForm(
     `/api/documents/${tenantDoc.data.request.id}/upload-pdf`,
     chairToken,
-    makePdfForm({ regenerate: "1", reason: "Updated logo" }),
+    makePdfForm({ regenerate: "1", reason: "Updated logo", referenceNo: tDocRef, snapshotSha256: tDocHash }),
   );
   assert.equal(up2.status, 200);
   const up2Json = await up2.json();
@@ -1214,7 +1306,11 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.ok(r2Store.has(up1Json.pdfKey));
   assert.ok(r2Store.has(up2Json.pdfKey));
 
-  // Member can download active issued PDF (200), blocked after cancel for BOTH member AND committee (403)
+  // Raw /api/files/view/.../letters/... blocked for BOTH member AND committee (403)
+  assert.equal((await req(`/api/files/view/${up2Json.pdfKey}`, "GET", docTenantTok)).status, 403);
+  assert.equal((await req(`/api/files/view/${up2Json.pdfKey}`, "GET", chairToken)).status, 403);
+
+  // Member can download active issued PDF (200), blocked after cancel for BOTH member AND committee (403) + pdfKey hidden
   assert.equal(
     (await req(`/api/documents/${tenantDoc.data.request.id}/download`, "GET", docTenantTok)).status,
     200,
@@ -1231,6 +1327,24 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
     (await req(`/api/documents/${tenantDoc.data.request.id}/download`, "GET", chairToken)).status,
     403,
   );
+  const cancelledView = await req(`/api/documents/${tenantDoc.data.request.id}`, "GET", chairToken);
+  assert.equal(cancelledView.data.request.pdfKey, null);
+
+  // Ownership changed before approval blocks No Dues/NOC approval (409 OWNERSHIP_CHANGED)
+  const ownChangeReq = await req("/api/documents", "POST", ownerADocTok, {
+    docType: "noc_rent",
+    reason: "Ownership transfer race test",
+  });
+  assert.equal(ownChangeReq.status, 201);
+  sqlite.prepare(`UPDATE ownership_history SET end_date = '2027-01-01' WHERE id = 'own-doc-a'`).run();
+  const ownBlockRes = await req(
+    `/api/documents/${ownChangeReq.data.request.id}/approve`,
+    "POST",
+    chairToken,
+    {},
+  );
+  assert.equal(ownBlockRes.status, 409);
+  assert.equal(ownBlockRes.data.error, "OWNERSHIP_CHANGED");
 
   // Approval blocked when seal/signature missing (409 LETTERHEAD_INCOMPLETE)
   sqlite

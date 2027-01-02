@@ -803,6 +803,8 @@ export const documentRequests = sqliteTable(
     reviewedBy: text("reviewed_by").references(() => users.id),
     reviewedAt: text("reviewed_at"),
     approvedBy: text("approved_by").references(() => users.id),
+    approvedByName: text("approved_by_name"),
+    approvedByRole: text("approved_by_role"),
     approvedAt: text("approved_at"),
     rejectedBy: text("rejected_by").references(() => users.id),
     rejectedAt: text("rejected_at"),

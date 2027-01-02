@@ -10,6 +10,7 @@ export interface LetterheadSettings {
   refPrefix: string;
   logoKey: string | null;
   watermarkKey: string | null;
+  watermarkOpacity: number; // 5..100 percent
   sealKey: string | null;
   signatures: {
     chairman?: string | null;
@@ -84,6 +85,10 @@ export function parseLetterheadSettings(
     refPrefix: sanitizeRefPrefix(raw.refPrefix, raw.nameEn || fallback?.name),
     logoKey: raw.logoKey || null,
     watermarkKey: raw.watermarkKey || null,
+    watermarkOpacity:
+      typeof raw.watermarkOpacity === "number" && Number.isFinite(raw.watermarkOpacity)
+        ? Math.min(100, Math.max(5, Math.round(raw.watermarkOpacity)))
+        : 22,
     sealKey: raw.sealKey || null,
     signatures: {
       chairman: sigs.chairman || null,

@@ -45,6 +45,9 @@ interface DocRequestRow {
   duesOverrideReason: string | null;
   reviewNote: string | null;
   reviewedAt: string | null;
+  approvedBy?: string | null;
+  approvedByName?: string | null;
+  approvedByRole?: string | null;
   approvedAt: string | null;
   rejectedAt: string | null;
   rejectReason: string | null;
@@ -602,6 +605,17 @@ export default function DocumentsPage() {
                     {row.reviewNote && (
                       <p className="text-xs text-sky-700 dark:text-sky-300">
                         Secretary Note: {row.reviewNote}
+                      </p>
+                    )}
+                    {row.approvedAt && (row.approvedByName || row.approvedBy) && (
+                      <p className="text-xs text-emerald-700 dark:text-emerald-300">
+                        Approved by: <strong className="font-semibold">{row.approvedByName || "Chairman"}</strong>
+                        {row.approvedByRole ? ` (${row.approvedByRole})` : ""}
+                        {" · "}
+                        {formatDate(row.approvedAt, lang)}
+                        {(row.referenceNo || row.reservedRefNo) && (
+                          <> · Ref: <code className="font-mono font-semibold">{row.referenceNo || row.reservedRefNo}</code></>
+                        )}
                       </p>
                     )}
                     {row.rejectReason && (

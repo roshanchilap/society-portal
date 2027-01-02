@@ -43,6 +43,28 @@ function countPdfPagesHeuristic(bytes: Uint8Array): number {
   const matches = txt.match(/\/Type\s*\/Page\b(?!s)/g);
   return matches ? matches.length : 0;
 }
+async function hasActiveFlatOwnership(
+  db: DrizzleD1Database,
+  societyId: string,
+  flatId: string | null | undefined,
+  userId: string,
+): Promise<boolean> {
+  if (!flatId) return false;
+  const [ownRow] = await db
+    .select({ id: ownershipHistory.id })
+    .from(ownershipHistory)
+    .where(
+      and(
+        eq(ownershipHistory.societyId, societyId),
+        eq(ownershipHistory.flatId, flatId),
+        eq(ownershipHistory.userId, userId),
+        sql`${ownershipHistory.endDate} IS NULL`,
+      ),
+    )
+    .limit(1);
+  return Boolean(ownRow);
+}
+
 const MAX_PDF_BYTES = 4 * 1024 * 1024; // 4 MB cap for flattened A4 PDF
 const OWNER_ONLY_FLAT_DOCS = new Set(["no_dues", "noc_loan", "noc_sale", "noc_rent"]);
 
@@ -220,6 +242,10 @@ documentRoutes.put("/settings", requireRole("chairman", "secretary"), async (c) 
     refPrefix: sanitizeRefPrefix(body.refPrefix ?? current.refPrefix, body.nameEn ?? current.nameEn),
     logoKey: validateKey(body.logoKey, prefixLh, current.logoKey),
     watermarkKey: validateKey(body.watermarkKey, prefixLh, current.watermarkKey),
+    watermarkOpacity:
+      body.watermarkOpacity !== undefined && Number.isFinite(Number(body.watermarkOpacity))
+        ? Math.min(100, Math.max(5, Math.round(Number(body.watermarkOpacity))))
+        : current.watermarkOpacity,
     sealKey: nextSealKey,
     signatures: nextSigs,
   };
@@ -268,12 +294,13 @@ documentRoutes.get("/", async (c) => {
     if (auth.role === "tenant") {
       conditions.push(eq(documentRequests.requestedBy, auth.sub));
       conditions.push(eq(documentRequests.docType, "residence_proof"));
-    } else if (auth.flatId) {
-      conditions.push(
-        sql`(${documentRequests.requestedBy} = ${auth.sub} OR ${documentRequests.flatId} = ${auth.flatId})`,
-      );
-    } else {
+    } else if (auth.role === "family" || !auth.flatId) {
+      // Family members can only see their own requests (never another owner's No Dues/NOC)
       conditions.push(eq(documentRequests.requestedBy, auth.sub));
+    } else {
+      conditions.push(
+        sql`(${documentRequests.requestedBy} = ${auth.sub} OR (${documentRequests.flatId} = ${auth.flatId} AND ${documentRequests.docType} NOT IN ('no_dues','noc_loan','noc_sale','noc_rent')))`,
+      );
     }
   }
   if (statusFilter && statusFilter !== "all") {
@@ -302,6 +329,9 @@ documentRoutes.get("/", async (c) => {
       duesOverrideReason: documentRequests.duesOverrideReason,
       reviewNote: documentRequests.reviewNote,
       reviewedAt: documentRequests.reviewedAt,
+      approvedBy: documentRequests.approvedBy,
+      approvedByName: documentRequests.approvedByName,
+      approvedByRole: documentRequests.approvedByRole,
       approvedAt: documentRequests.approvedAt,
       rejectedAt: documentRequests.rejectedAt,
       rejectReason: documentRequests.rejectReason,
@@ -329,6 +359,8 @@ documentRoutes.get("/", async (c) => {
 
   const sanitized = rows.map((r) => ({
     ...r,
+    // Never expose raw PDF key on cancelled letters to any role (including committee)
+    pdfKey: r.status === "cancelled" ? null : r.pdfKey,
     letterSnapshotJson: sanitizeSnapshotForRole(r.letterSnapshotJson, isCommittee),
   }));
 
@@ -363,6 +395,8 @@ documentRoutes.get("/:id", async (c) => {
       reviewedBy: documentRequests.reviewedBy,
       reviewedAt: documentRequests.reviewedAt,
       approvedBy: documentRequests.approvedBy,
+      approvedByName: documentRequests.approvedByName,
+      approvedByRole: documentRequests.approvedByRole,
       approvedAt: documentRequests.approvedAt,
       rejectedBy: documentRequests.rejectedBy,
       rejectedAt: documentRequests.rejectedAt,
@@ -390,10 +424,11 @@ documentRoutes.get("/:id", async (c) => {
   if (!row) {
     return c.json({ error: "NOT_FOUND", message: "Document request not found" }, 404);
   }
+  const isOwnerOnlyDoc = OWNER_ONLY_FLAT_DOCS.has(row.docType);
   const canView =
     isCommittee ||
     row.requestedBy === auth.sub ||
-    (auth.role !== "tenant" && auth.flatId && row.flatId === auth.flatId);
+    (!isOwnerOnlyDoc && auth.role !== "tenant" && auth.role !== "family" && auth.flatId && row.flatId === auth.flatId);
   if (!canView) {
     return c.json({ error: "FORBIDDEN", message: "Insufficient permissions" }, 403);
   }
@@ -406,6 +441,8 @@ documentRoutes.get("/:id", async (c) => {
   return c.json({
     request: {
       ...row,
+      // Never expose raw PDF key on cancelled letters to any role (including committee)
+      pdfKey: row.status === "cancelled" ? null : row.pdfKey,
       letterSnapshotJson: sanitizeSnapshotForRole(row.letterSnapshotJson, isCommittee),
     },
     liveDuesPaise,
@@ -447,7 +484,7 @@ documentRoutes.post("/", async (c) => {
   if (isOwnerOnlyDoc) {
     if (auth.role === "tenant" || auth.role === "family" || !auth.flatId) {
       return c.json(
-        { error: "FORBIDDEN", message: "Only a flat owner with an assigned flat can request No Dues or NOC letters." },
+        { error: "FORBIDDEN", message: "Only a registered flat owner can request No Dues or NOC letters." },
         403,
       );
     }
@@ -457,26 +494,13 @@ documentRoutes.post("/", async (c) => {
         403,
       );
     }
-    // Committee roles must prove actual ownership of the flat via ownership_history
-    if (auth.role !== "owner") {
-      const [ownRow] = await db
-        .select({ id: ownershipHistory.id })
-        .from(ownershipHistory)
-        .where(
-          and(
-            eq(ownershipHistory.societyId, auth.societyId),
-            eq(ownershipHistory.flatId, auth.flatId),
-            eq(ownershipHistory.userId, auth.sub),
-            sql`${ownershipHistory.endDate} IS NULL`,
-          ),
-        )
-        .limit(1);
-      if (!ownRow) {
-        return c.json(
-          { error: "FORBIDDEN", message: "Only the registered owner of this flat can request No Dues or NOC letters." },
-          403,
-        );
-      }
+    // Require active ownership_history record (owner role alone is not proof)
+    const ownsFlat = await hasActiveFlatOwnership(db, auth.societyId, auth.flatId, auth.sub);
+    if (!ownsFlat) {
+      return c.json(
+        { error: "FORBIDDEN", message: "No active ownership record found for your flat. Only the registered owner can request No Dues or NOC letters." },
+        403,
+      );
     }
   }
 
@@ -581,6 +605,17 @@ documentRoutes.post("/:id/review", requireRole("chairman", "secretary"), async (
     detailsObj.customBody = body.customBody.trim().slice(0, 4000);
   }
 
+  // Re-check current flat ownership at approval time for No Dues / NOC
+  if (OWNER_ONLY_FLAT_DOCS.has(reqRow.docType)) {
+    const stillOwner = await hasActiveFlatOwnership(db, auth.societyId, reqRow.flatId, reqRow.requestedBy);
+    if (!stillOwner) {
+      return c.json(
+        { error: "OWNERSHIP_CHANGED", message: "Requester is no longer the registered owner of this flat. Approval blocked." },
+        409,
+      );
+    }
+  }
+
   const liveDuesPaise = await computeFlatDuesPaise(db, auth.societyId, reqRow.flatId);
   const now = nowIso();
   const [updated] = await db
@@ -655,6 +690,17 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
     );
   }
 
+  // Re-check current flat ownership at approval time for No Dues / NOC
+  if (OWNER_ONLY_FLAT_DOCS.has(reqRow.docType)) {
+    const stillOwner = await hasActiveFlatOwnership(db, auth.societyId, reqRow.flatId, reqRow.requestedBy);
+    if (!stillOwner) {
+      return c.json(
+        { error: "OWNERSHIP_CHANGED", message: "Requester is no longer the registered owner of this flat. Approval blocked." },
+        409,
+      );
+    }
+  }
+
   const liveDuesPaise = await computeFlatDuesPaise(db, auth.societyId, reqRow.flatId);
   const overrideReason = body.duesOverrideReason?.trim() || "";
 
@@ -679,7 +725,7 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
     );
   }
 
-  const [[soc], [requesterUser], [flatRow], officeBearers] = await Promise.all([
+  const [[soc], [requesterUser], [approverUser], [flatRow], officeBearers] = await Promise.all([
     db
       .select({
         name: societies.name,
@@ -692,6 +738,7 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
       .where(eq(societies.id, auth.societyId))
       .limit(1),
     db.select({ name: users.name }).from(users).where(eq(users.id, reqRow.requestedBy)).limit(1),
+    db.select({ name: users.name }).from(users).where(eq(users.id, auth.sub)).limit(1),
     reqRow.flatId
       ? db.select({ flatNo: flats.flatNo }).from(flats).where(eq(flats.id, reqRow.flatId)).limit(1)
       : Promise.resolve([]),
@@ -763,6 +810,7 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
       referenceNo = `${lh.refPrefix}/${year}/${String(expectedSeq + 1).padStart(3, "0")}`;
     }
 
+    const approverName = approverUser?.name || officeBearers.chairman || "Chairman";
     const snapshot = {
       referenceNo,
       issuedAt: now,
@@ -776,6 +824,18 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
       paragraphs: tpl.paragraphs,
       duesPaise: liveDuesPaise,
       duesOverrideReason: overrideReason || null,
+      approval: {
+        approvedBy: auth.sub,
+        approvedByName: approverName,
+        approvedByRole: auth.role,
+        approvedAt: now,
+        referenceNo,
+        docType: reqRow.docType,
+        requesterName: requesterUser?.name || "Member",
+        flatNo: flatRow?.flatNo || "",
+        duesPaise: liveDuesPaise,
+        duesOverrideReason: overrideReason || null,
+      },
       letterhead: lh,
       signatories: {
         chairman: officeBearers.chairman || "",
@@ -806,12 +866,14 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
       db
         .update(documentRequests)
         .set({
-          // Approved with reserved ref — flips to 'issued' atomically only when PDF upload succeeds!
+          // Approved with full approval record & reserved ref — flips to 'issued' only after R2 PDF is verified!
           status: "approved",
           detailsJson: JSON.stringify(detailsObj),
           duesPaiseAtReview: liveDuesPaise,
           duesOverrideReason: overrideReason || null,
           approvedBy: auth.sub,
+          approvedByName: approverName,
+          approvedByRole: auth.role,
           approvedAt: now,
           reservedRefNo: referenceNo,
           snapshotSha256,
@@ -835,8 +897,11 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
         entityId: id,
         diffJson: JSON.stringify({
           actorRole: auth.role,
+          approvedByName: approverName,
+          approvedAt: now,
           docType: reqRow.docType,
           flatNo: flatRow?.flatNo || null,
+          requesterName: requesterUser?.name || "Member",
           referenceNo,
           amountPaise: liveDuesPaise,
           ...(overrideReason ? { reason: overrideReason } : {}),
@@ -933,12 +998,26 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
     }
   }
 
-  // Bind uploaded PDF strictly to the approved snapshot & reference number
-  if (claimedRef && claimedRef !== expectedRef) {
+  // Mandatory referenceNo + snapshotSha256 binding on EVERY PDF upload (first or regenerate)
+  if (!claimedRef || !claimedSnapHash) {
+    return c.json(
+      { error: "BAD_REQUEST", message: "referenceNo and snapshotSha256 are required to bind the PDF to this approved letter." },
+      400,
+    );
+  }
+  if (!expectedRef || claimedRef !== expectedRef) {
     return c.json({ error: "CONFLICT", message: "PDF reference number does not match this letter." }, 409);
   }
-  if (claimedSnapHash && reqRow.snapshotSha256 && claimedSnapHash !== reqRow.snapshotSha256) {
-    return c.json({ error: "CONFLICT", message: "PDF snapshot hash mismatch. Please reload and retry." }, 409);
+  if (!reqRow.letterSnapshotJson) {
+    return c.json({ error: "CONFLICT", message: "Approval snapshot missing for this letter." }, 409);
+  }
+  const recomputedSnapHash = await sha256HexString(reqRow.letterSnapshotJson);
+  const storedSnapHash = reqRow.snapshotSha256 || recomputedSnapHash;
+  if (claimedSnapHash !== storedSnapHash || (reqRow.snapshotSha256 && recomputedSnapHash !== reqRow.snapshotSha256)) {
+    return c.json(
+      { error: "CONFLICT", message: "PDF snapshot hash mismatch or snapshot modified after approval." },
+      409,
+    );
   }
 
   if (!(file instanceof File)) {
@@ -973,7 +1052,8 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
   const sha256 = await sha256HexBytes(buf);
   const expectedVersion = Math.max(0, Number(reqRow.pdfVersion || 0));
   const nextVersion = expectedVersion + 1;
-  const key = `societies/${auth.societyId}/letters/${id}-v${nextVersion}.pdf`;
+  // Unique suffix guarantees a losing concurrent upload's cleanup never deletes the winner's R2 object
+  const key = `societies/${auth.societyId}/letters/${id}-v${nextVersion}-${newId().slice(0, 8)}.pdf`;
   const now = nowIso();
 
   let history: Array<Record<string, unknown>> = [];
@@ -993,7 +1073,35 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
     });
   }
 
-  // Atomic conditional version lock: loser of concurrent upload receives 409 without overwriting issued PDF
+  // Step 1: Upload PDF to R2 FIRST and verify object exists before marking letter 'issued'
+  try {
+    await c.env.BUCKET.put(key, buf, {
+      httpMetadata: { contentType: "application/pdf" },
+      customMetadata: {
+        societyId: auth.societyId,
+        referenceNo: expectedRef,
+        docType: reqRow.docType,
+        snapshotSha256: storedSnapHash,
+        version: String(nextVersion),
+        pageCount: String(pageCount),
+        sha256,
+      },
+    });
+    const verifiedObj = await c.env.BUCKET.head(key);
+    if (!verifiedObj) {
+      return c.json(
+        { error: "STORAGE_ERROR", message: "PDF upload could not be verified in storage. Letter remains Approved / Pending PDF." },
+        502,
+      );
+    }
+  } catch {
+    return c.json(
+      { error: "STORAGE_ERROR", message: "PDF upload to storage failed. Letter remains Approved / Pending PDF; retry with same reference." },
+      502,
+    );
+  }
+
+  // Step 2: Atomic conditional version lock; if a concurrent request won, clean up orphan R2 object and return 409
   const [claimed] = await db
     .update(documentRequests)
     .set({
@@ -1004,6 +1112,7 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
       pdfVersion: nextVersion,
       pdfSha256: sha256,
       pdfPageCount: pageCount,
+      snapshotSha256: storedSnapHash,
       pdfHistoryJson: JSON.stringify(history),
       updatedAt: now,
     })
@@ -1018,24 +1127,14 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
     .returning({ id: documentRequests.id });
 
   if (!claimed) {
+    if (c.env.BUCKET.delete) {
+      await c.env.BUCKET.delete(key).catch(() => {});
+    }
     return c.json(
       { error: "CONFLICT", message: "Issued PDF was already saved concurrently. Please refresh." },
       409,
     );
   }
-
-  await c.env.BUCKET.put(key, buf, {
-    httpMetadata: { contentType: "application/pdf" },
-    customMetadata: {
-      societyId: auth.societyId,
-      referenceNo: expectedRef,
-      docType: reqRow.docType,
-      snapshotSha256: reqRow.snapshotSha256 || "",
-      version: String(nextVersion),
-      pageCount: String(pageCount),
-      sha256,
-    },
-  });
 
   await writeAuditLog(db, {
     societyId: auth.societyId,
@@ -1067,6 +1166,7 @@ documentRoutes.get("/:id/download", async (c) => {
     .select({
       id: documentRequests.id,
       flatId: documentRequests.flatId,
+      docType: documentRequests.docType,
       requestedBy: documentRequests.requestedBy,
       status: documentRequests.status,
       referenceNo: documentRequests.referenceNo,
@@ -1079,10 +1179,11 @@ documentRoutes.get("/:id/download", async (c) => {
   if (!row || !row.pdfKey) {
     return c.json({ error: "NOT_FOUND", message: "PDF not available for this letter" }, 404);
   }
+  const isOwnerOnlyDoc = OWNER_ONLY_FLAT_DOCS.has(row.docType);
   const canView =
     isCommittee ||
     row.requestedBy === auth.sub ||
-    (auth.role !== "tenant" && auth.flatId && row.flatId === auth.flatId);
+    (!isOwnerOnlyDoc && auth.role !== "tenant" && auth.role !== "family" && auth.flatId && row.flatId === auth.flatId);
   if (!canView) {
     return c.json({ error: "FORBIDDEN", message: "Insufficient permissions" }, 403);
   }

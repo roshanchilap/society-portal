@@ -26,6 +26,7 @@ export interface LetterSnapshot {
     refPrefix: string;
     logoKey?: string | null;
     watermarkKey?: string | null;
+    watermarkOpacity?: number;
     sealKey?: string | null;
     signatures?: {
       chairman?: string | null;
@@ -62,20 +63,30 @@ interface PageChunk {
 }
 
 /**
- * Splits paragraphs cleanly across A4 pages so text never gets sliced mid-line,
- * headers/watermarks repeat on every page, and the signature/seal block stays intact on the last page.
+ * Splits paragraphs (including very long single EN/MR paragraphs!) cleanly at word boundaries
+ * across A4 pages so text never cuts mid-line, headers/watermarks repeat on every page,
+ * and the signature/seal block stays intact on the last page.
  */
-function paginateParagraphs(paragraphs: string[], isMr: boolean): PageChunk[] {
-  const charsPerLine = isMr ? 66 : 82;
+export function paginateParagraphs(paragraphs: string[], isMr: boolean): PageChunk[] {
+  const charsPerLine = isMr ? 62 : 78;
   const lineHeightPx = 28;
   const paraGapPx = 16;
   const headingAndSubjectPx = 128;
   const sigBlockPx = 225;
-  const usableBodyPx = 760; // 1123 total - ~195 header/ref - ~60 footer - ~108 padding
+  const usableBodyPx = 740; // conservative budget inside 1123px A4 height
 
-  const estimateHeight = (text: string) => {
-    const lines = Math.max(1, Math.ceil(text.length / charsPerLine));
-    return lines * lineHeightPx + paraGapPx;
+  const estimateLines = (text: string) => Math.max(1, Math.ceil(text.length / charsPerLine));
+  const estimateHeight = (text: string) => estimateLines(text) * lineHeightPx + paraGapPx;
+
+  const splitTextToFit = (text: string, maxHeightPx: number): [string, string] => {
+    const maxLines = Math.floor((maxHeightPx - paraGapPx) / lineHeightPx);
+    if (maxLines <= 0) return ["", text];
+    const maxChars = Math.max(charsPerLine, maxLines * charsPerLine);
+    if (text.length <= maxChars) return [text, ""];
+    const slice = text.slice(0, maxChars);
+    const lastSpace = Math.max(slice.lastIndexOf(" "), slice.lastIndexOf("।"), slice.lastIndexOf("."));
+    const cut = lastSpace > maxChars * 0.45 ? lastSpace : maxChars;
+    return [text.slice(0, cut).trim(), text.slice(cut).trim()];
   };
 
   const pages: PageChunk[] = [];
@@ -83,16 +94,46 @@ function paginateParagraphs(paragraphs: string[], isMr: boolean): PageChunk[] {
   let used = headingAndSubjectPx;
   let isFirst = true;
 
-  for (const para of paragraphs) {
-    const h = estimateHeight(para);
-    if (current.length > 0 && used + h > usableBodyPx) {
-      pages.push({ showHeading: isFirst, paragraphs: current, showSignatures: false });
-      current = [];
-      used = 0;
-      isFirst = false;
+  for (const rawPara of paragraphs) {
+    let remaining = rawPara.trim();
+    if (!remaining) continue;
+    while (remaining.length > 0) {
+      const h = estimateHeight(remaining);
+      const avail = usableBodyPx - used;
+      if (h <= avail) {
+        current.push(remaining);
+        used += h;
+        remaining = "";
+      } else if (avail >= lineHeightPx * 2 + paraGapPx) {
+        // Split even a single long paragraph at a word boundary to fit remaining space cleanly
+        const [head, tail] = splitTextToFit(remaining, avail);
+        if (head) {
+          current.push(head);
+          pages.push({ showHeading: isFirst, paragraphs: current, showSignatures: false });
+          current = [];
+          used = 0;
+          isFirst = false;
+          remaining = tail;
+        } else {
+          pages.push({ showHeading: isFirst, paragraphs: current, showSignatures: false });
+          current = [];
+          used = 0;
+          isFirst = false;
+        }
+      } else {
+        if (current.length > 0) {
+          pages.push({ showHeading: isFirst, paragraphs: current, showSignatures: false });
+          current = [];
+          used = 0;
+          isFirst = false;
+        } else {
+          // Safety valve: push one chunk on an empty page so loop always terminates
+          const [head, tail] = splitTextToFit(remaining, usableBodyPx);
+          current.push(head || remaining);
+          remaining = tail;
+        }
+      }
     }
-    current.push(para);
-    used += h;
   }
 
   // Keep signature + seal block together; push to next page if it won't fit cleanly
@@ -161,14 +202,14 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
                 alt=""
                 style={{
                   position: "absolute",
-                  top: "52%",
-                  left: "50%",
-                  transform: "translate(-50%, -50%)",
-                  width: "430px",
-                  maxWidth: "66%",
-                  maxHeight: "460px",
+                  inset: 0,
+                  margin: "auto",
+                  width: "440px",
+                  maxWidth: "68%",
+                  maxHeight: "480px",
                   objectFit: "contain",
-                  opacity: 0.13,
+                  opacity: Math.min(1, Math.max(0.05, (lh.watermarkOpacity ?? 22) / 100)),
+                  mixBlendMode: "multiply",
                   pointerEvents: "none",
                   zIndex: 0,
                 }}
