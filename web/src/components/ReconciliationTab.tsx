@@ -16,7 +16,7 @@ import {
   type CsvColumnMapping,
   type ParsedBankRow,
 } from "../lib/csvBankParser";
-import { formatCurrency } from "../lib/format";
+import { formatCurrency, formatDate } from "../lib/format";
 import { useAuthStore } from "../store/authStore";
 import { useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
@@ -690,7 +690,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                       <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
                         {txn.matchConfidence.toUpperCase()} → {flat?.flatNo || "?"}
                       </span>
-                      <span className="text-slate-400">{txn.txnDate}</span>
+                      <span className="text-slate-400">{formatDate(txn.txnDate, lang)}</span>
                       {txn.utr && <code className="text-[11px] text-slate-500">UTR: {txn.utr}</code>}
                     </div>
                     <p className="truncate text-slate-500 dark:text-slate-400">{txn.narration}</p>
@@ -740,7 +740,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                       <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
                         {flat ? `Flat ${flat.flatNo}` : t("recon.statusMatched")}
                       </span>
-                      <span className="text-slate-400">{mt.txnDate}</span>
+                      <span className="text-slate-400">{formatDate(mt.txnDate, lang)}</span>
                       {mt.utr && <code className="break-all text-[11px] text-slate-500">UTR: {mt.utr}</code>}
                     </div>
                     <p className="truncate text-slate-500 dark:text-slate-400">{mt.narration}</p>
@@ -783,7 +783,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                           UTR amount mismatch
                         </span>
                       )}
-                      <span className="text-slate-400">{t.txnDate}</span>
+                      <span className="text-slate-400">{formatDate(t.txnDate, lang)}</span>
                       {t.payerKey && <span className="text-indigo-600 dark:text-indigo-400">{t.payerKey}</span>}
                     </div>
                     <p className="truncate text-slate-500 dark:text-slate-400">{t.narration}</p>
@@ -858,7 +858,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                     <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                       {it.ignoreReason || "ignored"}
                     </span>
-                    <span className="text-slate-400">{it.txnDate}</span>
+                    <span className="text-slate-400">{formatDate(it.txnDate, lang)}</span>
                   </div>
                   <p className="truncate text-slate-500 dark:text-slate-400">{it.narration}</p>
                 </div>
@@ -936,7 +936,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                       <span className="font-bold text-rose-600 dark:text-rose-400">
                         -{formatCurrency(d.amountPaise, lang)}
                       </span>
-                      <span className="text-slate-400">{d.txnDate}</span>
+                      <span className="text-slate-400">{formatDate(d.txnDate, lang)}</span>
                     </div>
                     <p className="truncate text-slate-500 dark:text-slate-400">{d.narration}</p>
                   </div>
@@ -954,7 +954,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                       <option value="other">Other (Ignore)</option>
                       {bankExpenses.map((e) => (
                         <option key={e.id} value={`exp:${e.id}`}>
-                          Expense: {e.title} (₹{(e.amountPaise / 100).toFixed(0)} · {e.expenseDate})
+                          Expense: {e.title} (₹{(e.amountPaise / 100).toFixed(0)} · {formatDate(e.expenseDate, lang)})
                         </option>
                       ))}
                     </select>
@@ -991,7 +991,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                       <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                         {d.ignoreReason || "matched"}
                       </span>
-                      <span className="text-slate-400">{d.txnDate}</span>
+                      <span className="text-slate-400">{formatDate(d.txnDate, lang)}</span>
                     </div>
                     <p className="truncate text-slate-500 dark:text-slate-400">{d.narration}</p>
                   </div>
@@ -1028,7 +1028,7 @@ export default function ReconciliationTab({ onUpdated }: { onUpdated: () => void
                       <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                         {d.ignoreReason || "ignored"}
                       </span>
-                      <span className="text-slate-400">{d.txnDate}</span>
+                      <span className="text-slate-400">{formatDate(d.txnDate, lang)}</span>
                     </div>
                     <p className="truncate text-slate-500 dark:text-slate-400">{d.narration}</p>
                   </div>

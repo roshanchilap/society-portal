@@ -30,7 +30,7 @@ interface FlatOption {
 
 const MANAGE_MEMBER_ROLES: readonly Role[] = ["chairman", "secretary"];
 
-export default function MembersPage() {
+export default function MembersPage({ embedded = false }: { embedded?: boolean }) {
   const { user, role } = useAuthStore();
   const lang = useLangStore((s) => s.lang);
   const t = useT();
@@ -197,15 +197,34 @@ export default function MembersPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title={t("members.title")}
-        subtitle={
-          isCommittee
-            ? `${members.length} active member(s) across your society`
-            : `${members.length} member(s) · Phone numbers shown only when opted in`
-        }
-        action={
-          canManage && (
+      {!embedded ? (
+        <PageHeader
+          title={t("members.title")}
+          subtitle={
+            isCommittee
+              ? `${members.length} active member(s) across your society`
+              : `${members.length} member(s) · Phone numbers shown only when opted in`
+          }
+          action={
+            canManage && (
+              <button
+                onClick={() => setShowAdd(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+              >
+                <Plus className="h-4 w-4" />
+                {t("members.add")}
+              </button>
+            )
+          }
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {isCommittee
+              ? `${members.length} active member(s) across your society`
+              : `${members.length} member(s) · Phone numbers shown only when opted in`}
+          </p>
+          {canManage && (
             <button
               onClick={() => setShowAdd(true)}
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
@@ -213,9 +232,9 @@ export default function MembersPage() {
               <Plus className="h-4 w-4" />
               {t("members.add")}
             </button>
-          )
-        }
-      />
+          )}
+        </div>
+      )}
 
       <Modal
         open={canManage && showAdd}

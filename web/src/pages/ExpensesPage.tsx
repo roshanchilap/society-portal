@@ -18,7 +18,7 @@ import Modal from "../components/Modal";
 import { Pagination, type PaginationMeta } from "../components/Pagination";
 import ProtectedImage from "../components/ProtectedImage";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatCard, StatusBadge } from "../components/ui";
-import { formatCurrency, formatNumber } from "../lib/format";
+import { formatCurrency, formatDate, formatNumber } from "../lib/format";
 import { useAuthStore, type Role } from "../store/authStore";
 import { translateCategory, useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
@@ -545,7 +545,7 @@ export default function ExpensesPage() {
                     <div className="min-w-0">
                       <p className="font-bold text-slate-900 dark:text-white">{e.title}</p>
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                        {e.expenseDate} · <span>{translateCategory(e.category, useLangStore.getState().lang)}</span>
+                        {formatDate(e.expenseDate, useLangStore.getState().lang)} · <span>{translateCategory(e.category, useLangStore.getState().lang)}</span>
                         {e.vendorName ? ` · ${e.vendorName}` : ""}
                       </p>
                     </div>
@@ -640,7 +640,7 @@ export default function ExpensesPage() {
                       <td className="px-4 py-3">
                         <div className="font-semibold text-slate-900 dark:text-white">{e.title}</div>
                         <div className="text-xs text-slate-500 dark:text-slate-400">
-                          {e.expenseDate}
+                          {formatDate(e.expenseDate, useLangStore.getState().lang)}
                           {e.note ? ` · ${e.note}` : ""}
                         </div>
                         {e.receiptKey && (

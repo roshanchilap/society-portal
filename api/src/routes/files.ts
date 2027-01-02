@@ -12,7 +12,17 @@ const ALLOWED_TYPES: Record<string, string> = {
   "image/png": "png",
   "image/webp": "webp",
 };
-const ALLOWED_FOLDERS = new Set(["complaints", "notices", "payments", "avatars", "expenses", "vendors"]);
+const ALLOWED_FOLDERS = new Set([
+  "complaints",
+  "notices",
+  "payments",
+  "avatars",
+  "expenses",
+  "vendors",
+  "letterhead",
+  "seal",
+  "signatures",
+]);
 
 export const fileRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
@@ -36,6 +46,12 @@ fileRoutes.post("/upload", async (c) => {
   }
   if (folder === "notices" && auth.role !== "chairman" && auth.role !== "secretary") {
     return c.json({ error: "FORBIDDEN", message: "Only Chairman or Secretary can upload notice files" }, 403);
+  }
+  if ((folder === "letterhead" || folder === "seal") && auth.role !== "chairman" && auth.role !== "secretary") {
+    return c.json({ error: "FORBIDDEN", message: "Only Chairman or Secretary can upload letterhead or seal images" }, 403);
+  }
+  if (folder === "signatures" && !COMMITTEE_ROLES.includes(auth.role)) {
+    return c.json({ error: "FORBIDDEN", message: "Only office bearers can upload signature images" }, 403);
   }
   if (folder === "payments" && auth.role === "tenant") {
     return c.json({ error: "FORBIDDEN", message: "Tenants cannot upload payment proofs" }, 403);
@@ -104,7 +120,7 @@ fileRoutes.get("/view/*", async (c) => {
   const folder = key.split("/")[2];
   const isCommittee = COMMITTEE_ROLES.includes(auth.role);
   if (!isCommittee) {
-    if (folder === "expenses" || folder === "vendors") {
+    if (folder === "expenses" || folder === "vendors" || folder === "seal" || folder === "signatures" || folder === "letters") {
       return c.json({ error: "FORBIDDEN", message: "Insufficient permissions" }, 403);
     }
     if (folder === "complaints") {

@@ -519,7 +519,14 @@ meetingRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
     action: "meeting.create",
     entity: "meeting",
     entityId: id,
-    diff: { title, meetingDate, audience, inviteeCount },
+    diff: {
+      actorRole: auth.role,
+      title,
+      meetingDate,
+      ...(meetingTime ? { meetingTime } : {}),
+      audience,
+      inviteeCount,
+    },
   });
 
   const [created] = await db.select().from(meetings).where(eq(meetings.id, id)).limit(1);
@@ -699,6 +706,12 @@ meetingRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
 
   const [updated] = await db.select().from(meetings).where(eq(meetings.id, id)).limit(1);
 
+  const minutesUpdated =
+    (body.minutes !== undefined && body.minutes.trim() !== (existing.minutes ?? "")) ||
+    (body.resolutions !== undefined && body.resolutions.trim() !== (existing.resolutions ?? ""));
+  const publishMinutesChanged =
+    Boolean(updated.publishMinutesToAll) !== Boolean(existing.publishMinutesToAll);
+
   await writeAuditLog(db, {
     societyId: auth.societyId,
     userId: auth.sub,
@@ -708,10 +721,14 @@ meetingRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
     diff: {
       actorRole: auth.role,
       title: updated.title,
+      meetingDate: updated.meetingDate,
+      ...(updated.meetingTime ? { meetingTime: updated.meetingTime } : {}),
       status: updated.status,
       audience: updated.audience,
       inviteeCount,
       publishMinutesToAll: Boolean(updated.publishMinutesToAll),
+      ...(minutesUpdated ? { minutesUpdated: true } : {}),
+      ...(publishMinutesChanged ? { publishMinutesChanged: true } : {}),
     },
   });
 
@@ -731,7 +748,7 @@ meetingRoutes.post("/:id/rsvp", async (c) => {
 
   const db = drizzle(c.env.DB);
   const [m] = await db
-    .select({ id: meetings.id, audience: meetings.audience, status: meetings.status })
+    .select({ id: meetings.id, title: meetings.title, audience: meetings.audience, status: meetings.status })
     .from(meetings)
     .where(and(eq(meetings.societyId, auth.societyId), eq(meetings.id, id)))
     .limit(1);
@@ -779,6 +796,15 @@ meetingRoutes.post("/:id/rsvp", async (c) => {
     });
   }
 
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "meeting.rsvp",
+    entity: "meeting",
+    entityId: id,
+    diff: { actorRole: auth.role, title: m.title, rsvpStatus: body.rsvpStatus },
+  });
+
   return c.json({ ok: true, rsvpStatus: body.rsvpStatus, seenAt: existingInv?.seenAt ?? now });
 });
 
@@ -790,7 +816,7 @@ meetingRoutes.post("/:id/seen", async (c) => {
   const id = c.req.param("id");
   const db = drizzle(c.env.DB);
   const [m] = await db
-    .select({ id: meetings.id, audience: meetings.audience, status: meetings.status })
+    .select({ id: meetings.id, title: meetings.title, audience: meetings.audience, status: meetings.status })
     .from(meetings)
     .where(and(eq(meetings.societyId, auth.societyId), eq(meetings.id, id)))
     .limit(1);

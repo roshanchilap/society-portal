@@ -1,8 +1,8 @@
 import {
   Bell,
-  BookUser,
   Building2,
   CreditCard,
+  FileBadge2,
   FileText,
   Home,
   Inbox,
@@ -217,7 +217,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         },
         { to: "/contacts", label: t("nav.contacts"), shortLabel: t("nav.short.contacts"), icon: PhoneCall, show: true, primary: true },
         { to: "/meetings", label: t("nav.meetings"), shortLabel: t("nav.meetings"), icon: FileText, show: role !== "tenant", primary: false },
-        { to: "/members", label: t("nav.members"), shortLabel: t("nav.members"), icon: BookUser, show: true, primary: false },
+        { to: "/documents", label: lang === "mr" ? "कागदपत्रे / पत्रे" : "Documents", shortLabel: lang === "mr" ? "कागदपत्रे" : "Docs", icon: FileBadge2, show: true, primary: false },
         { to: "/committee", label: t("nav.committee"), shortLabel: t("nav.committee"), icon: Users, show: true, primary: false },
       ].filter((item) => item.show);
 

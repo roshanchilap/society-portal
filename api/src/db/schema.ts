@@ -747,3 +747,60 @@ export const billingAdjustments = sqliteTable(
   },
   (t) => [index("idx_billing_adj_society").on(t.societyId, t.status, t.openPeriod)],
 );
+
+export const letterSequences = sqliteTable(
+  "letter_sequences",
+  {
+    societyId: text("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    year: integer("year").notNull(),
+    lastSeq: integer("last_seq").notNull().default(0),
+  },
+  (t) => [uniqueIndex("uq_letter_seq_soc_year").on(t.societyId, t.year)],
+);
+
+export const documentRequests = sqliteTable(
+  "document_requests",
+  {
+    id: text("id").primaryKey(),
+    societyId: text("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    flatId: text("flat_id").references(() => flats.id, { onDelete: "set null" }),
+    requestedBy: text("requested_by")
+      .notNull()
+      .references(() => users.id),
+    docType: text("doc_type").notNull(),
+    language: text("language").notNull().default("en"), // en | mr
+    reason: text("reason").notNull(),
+    detailsJson: text("details_json").notNull().default("{}"),
+    status: text("status").notNull().default("pending_review"), // pending_review | reviewed | approved | rejected | cancelled
+    duesPaiseAtReview: integer("dues_paise_at_review"),
+    duesOverrideReason: text("dues_override_reason"),
+    reviewNote: text("review_note"),
+    reviewedBy: text("reviewed_by").references(() => users.id),
+    reviewedAt: text("reviewed_at"),
+    approvedBy: text("approved_by").references(() => users.id),
+    approvedAt: text("approved_at"),
+    rejectedBy: text("rejected_by").references(() => users.id),
+    rejectedAt: text("rejected_at"),
+    rejectReason: text("reject_reason"),
+    referenceNo: text("reference_no"),
+    issuedAt: text("issued_at"),
+    letterSnapshotJson: text("letter_snapshot_json"),
+    pdfKey: text("pdf_key"),
+    cancelledBy: text("cancelled_by").references(() => users.id),
+    cancelledAt: text("cancelled_at"),
+    cancelReason: text("cancel_reason"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("uq_doc_req_society_ref")
+      .on(t.societyId, t.referenceNo)
+      .where(sql`${t.referenceNo} IS NOT NULL`),
+    index("idx_doc_req_society_status").on(t.societyId, t.status, t.createdAt),
+    index("idx_doc_req_society_user").on(t.societyId, t.requestedBy, t.createdAt),
+  ],
+);

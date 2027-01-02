@@ -496,6 +496,14 @@ reconciliationRoutes.put("/mapping", async (c) => {
     .update(societies)
     .set({ settingsJson: JSON.stringify(current) })
     .where(eq(societies.id, auth.societyId));
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "reconciliation.mapping_update",
+    entity: "society",
+    entityId: auth.societyId,
+    diff: { actorRole: auth.role, fields: Object.keys(body.mapping) },
+  });
   return c.json({ ok: true, mapping: body.mapping });
 });
 

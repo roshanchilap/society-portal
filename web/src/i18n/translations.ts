@@ -433,6 +433,7 @@ export const TRANSLATIONS = {
 
     // Flats
     "flats.title": "Flats & Invites",
+  "flats.groundFloor": "Ground Floor",
     "flats.subtitle": "Manage flats, residents, ownership transfers & invite codes",
     "flats.add": "Add Flat",
     "flats.editFlat": "Edit Flat",
@@ -560,6 +561,9 @@ export const TRANSLATIONS = {
   "meetings.reopenHint": "Moves this meeting back to Scheduled while keeping minutes and resolutions intact.",
   "meetings.reopenReasonPlaceholder": "Why are you reopening this meeting?",
   "meetings.toastReopened": "Meeting reopened.",
+  "meetings.viewDetails": "View details",
+  "meetings.hasMom": "MoM",
+  "meetings.hasResolutions": "Resolutions",
     "meetings.toastRsvp": "RSVP updated.",
 
     // Complaints
@@ -1081,6 +1085,7 @@ export const TRANSLATIONS = {
 
     // Flats
     "flats.title": "फ्लॅट्स व आमंत्रणे",
+  "flats.groundFloor": "तळमजला",
     "flats.subtitle": "फ्लॅट्स, रहिवासी, मालकी हस्तांतरण आणि आमंत्रण कोड सांभाळा",
     "flats.add": "नवीन फ्लॅट",
     "flats.editFlat": "फ्लॅट बदला",
@@ -1208,6 +1213,9 @@ export const TRANSLATIONS = {
   "meetings.reopenHint": "इतिवृत्त व ठराव सुरक्षित ठेवून ही सभा पुन्हा 'नियोजित' स्थितीत आणेल.",
   "meetings.reopenReasonPlaceholder": "सभा पुन्हा सुरू करण्याचे कारण",
   "meetings.toastReopened": "सभा पुन्हा सुरू केली.",
+  "meetings.viewDetails": "तपशील पहा",
+  "meetings.hasMom": "इतिवृत्त",
+  "meetings.hasResolutions": "ठराव",
     "meetings.toastRsvp": "उपस्थिती नोंद बदलली.",
 
     // Complaints

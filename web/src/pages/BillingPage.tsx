@@ -30,7 +30,7 @@ import ProtectedImage from "../components/ProtectedImage";
 import ReceiptModal, { type ReceiptData } from "../components/ReceiptModal";
 import ReconciliationTab from "../components/ReconciliationTab";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatCard, StatusBadge } from "../components/ui";
-import { formatCurrency, formatNumber, formatPeriod } from "../lib/format";
+import { formatCurrency, formatDate, formatNumber, formatPeriod } from "../lib/format";
 import { COMMITTEE_ROLES, useAuthStore } from "../store/authStore";
 import { useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
@@ -492,7 +492,7 @@ export default function BillingPage() {
       `*${society?.name || "Housing Society"} — Maintenance Bill*`,
       `Flat: ${bill.flatNo} | Period: ${bill.period}`,
       `Amount Due: ₹${due.toLocaleString("en-IN")}`,
-      `Due Date: ${bill.dueDate}`,
+      `Due Date: ${formatDate(bill.dueDate, useLangStore.getState().lang)}`,
       society?.upiId ? `UPI ID: ${society.upiId}` : "",
       society?.bankDetails?.accountNo
         ? `Bank: ${[society.bankDetails.bankName, `A/C ${society.bankDetails.accountNo}`, society.bankDetails.ifsc ? `IFSC ${society.bankDetails.ifsc}` : ""].filter(Boolean).join(" | ")}`

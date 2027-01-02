@@ -22,7 +22,7 @@ import ConfirmModal from "../components/ConfirmModal";
 import Modal from "../components/Modal";
 import { Pagination, type PaginationMeta } from "../components/Pagination";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatusBadge } from "../components/ui";
-import { formatDateTime } from "../lib/format";
+import { formatDate, formatDateTime } from "../lib/format";
 import { useAuthStore } from "../store/authStore";
 import { translateRole, useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
@@ -113,6 +113,10 @@ export default function MeetingsPage() {
   const [reopenTarget, setReopenTarget] = useState<Meeting | null>(null);
   const [reopenReason, setReopenReason] = useState("");
   const [reopening, setReopening] = useState(false);
+  const [activeMeetingId, setActiveMeetingId] = useState<string | null>(null);
+  const activeMeeting = activeMeetingId
+    ? meetings.find((item) => item.id === activeMeetingId) ?? null
+    : null;
 
   function formatMeetingTime(hhmm?: string | null): string {
     if (!hhmm || !/^\d{2}:\d{2}$/.test(hhmm)) return "";
@@ -346,6 +350,7 @@ export default function MeetingsPage() {
     try {
       await apiRequest(`/meetings/${deleteTarget.id}`, { method: "DELETE" });
       toast.success(t("meetings.toastDeleted"));
+      if (activeMeetingId === deleteTarget.id) setActiveMeetingId(null);
       setDeleteTarget(null);
       await loadMeetings();
     } catch (err) {
@@ -357,7 +362,7 @@ export default function MeetingsPage() {
     const lines = [
       `*${society?.name || "Society"} — ${m.meetingType.toUpperCase()} Meeting*`,
       `*${m.title}*`,
-      `Date: ${m.meetingDate}${m.meetingTime ? ` ${formatMeetingTime(m.meetingTime)}` : ""}${m.location ? ` | Venue: ${m.location}` : ""}`,
+      `Date: ${formatDate(m.meetingDate, lang)}${m.meetingTime ? ` ${formatMeetingTime(m.meetingTime)}` : ""}${m.location ? ` | Venue: ${m.location}` : ""}`,
       m.agenda ? `\n*Agenda:*\n${m.agenda}` : "",
       m.resolutions ? `\n*Resolutions:*\n${m.resolutions}` : "",
     ].filter(Boolean);
@@ -391,6 +396,7 @@ export default function MeetingsPage() {
       );
     }
     if (m.audience === "committee") {
+      if (m.meetingType === "committee") return null;
       return (
         <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
           <Lock className="h-3 w-3" />
@@ -466,188 +472,302 @@ export default function MeetingsPage() {
         />
       ) : (
         <>
-          <div className="grid gap-4">
+          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
             {filtered.map((m) => (
               <article
                 key={m.id}
-                className="space-y-3 overflow-hidden rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800"
+                role="button"
+                tabIndex={0}
+                onClick={() => setActiveMeetingId(m.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setActiveMeetingId(m.id);
+                  }
+                }}
+                className={`group flex h-full cursor-pointer flex-col justify-between gap-3 overflow-hidden rounded-2xl border-l-4 bg-white p-4 text-left shadow-xs ring-1 ring-slate-200/80 transition hover:-translate-y-0.5 hover:shadow-md hover:ring-slate-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:bg-slate-900 dark:ring-slate-800 dark:hover:ring-slate-700 ${
+                  m.meetingType === "committee" && m.audience === "committee"
+                    ? "border-l-amber-400"
+                    : "border-l-indigo-500"
+                }`}
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-bold uppercase text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                          m.meetingType === "committee" && m.audience === "committee"
+                            ? "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                            : "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                        }`}
+                      >
+                        {m.meetingType === "committee" && m.audience === "committee" && (
+                          <Lock className="h-2.5 w-2.5" />
+                        )}
                         {m.meetingType}
                       </span>
-                      <h3 className="break-words text-base font-bold text-slate-900 dark:text-white">
-                        {m.title}
-                      </h3>
-                      <StatusBadge status={m.status} />
                       {renderAudienceBadge(m)}
                     </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
-                      <span className="inline-flex items-center gap-1">
-                        <Calendar className="h-3.5 w-3.5" />
-                        {m.meetingDate}
+                    <StatusBadge status={m.status} />
+                  </div>
+
+                  <h3 className="line-clamp-2 break-words text-[15px] font-bold leading-snug text-slate-900 dark:text-white">
+                    {m.title}
+                  </h3>
+
+                  <div className="space-y-1 text-xs text-slate-500 dark:text-slate-400">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      <span className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300">
+                        <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                        {formatDate(m.meetingDate, lang)}
                       </span>
                       {m.meetingTime && (
                         <span className="inline-flex items-center gap-1">
-                          <Clock className="h-3.5 w-3.5" />
+                          <Clock className="h-3.5 w-3.5 text-slate-400" />
                           {formatMeetingTime(m.meetingTime)}
                         </span>
                       )}
-                      {m.location && !m.minutesOnly && (
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin className="h-3.5 w-3.5" />
-                          {m.location}
-                        </span>
-                      )}
-                      {m.status === "completed" && m.attendeesCount > 0 && (
-                        <span className="inline-flex items-center gap-1">
-                          <Users className="h-3.5 w-3.5" />
-                          {m.attendeesCount} attended
-                        </span>
-                      )}
                     </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {m.canViewResponses && (
-                      <button
-                        type="button"
-                        onClick={() => openResponses(m)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        {t("meetings.responsesBtn")}
-                        {m.responseSummary ? ` (${m.responseSummary.attending}/${m.responseSummary.seen})` : ""}
-                      </button>
-                    )}
-                    {!m.minutesOnly && (
-                      <button
-                        onClick={() => shareMeetingWhatsApp(m)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
-                        title="Share on WhatsApp"
-                      >
-                        <MessageCircle className="h-3.5 w-3.5" />
-                        {t("common.share")}
-                      </button>
-                    )}
-                    {canManageMeetings && !m.minutesOnly && (
-                      <>
-                        <button
-                          onClick={() => openEdit(m)}
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                          title="Edit minutes & resolutions"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        {m.status === "completed" ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReopenReason("");
-                              setReopenTarget(m);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300"
-                            title={t("meetings.reopenTitle")}
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            {t("meetings.reopen")}
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => setDeleteTarget(m)}
-                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
-                            title="Delete meeting"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        )}
-                      </>
+                    {m.location && !m.minutesOnly && (
+                      <div className="flex min-w-0 items-center gap-1">
+                        <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        <span className="truncate">{m.location}</span>
+                      </div>
                     )}
                   </div>
                 </div>
 
-                {m.status === "scheduled" && m.canRsvp && !m.minutesOnly && (
-                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => handleRsvp(m, "attending")}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
-                        m.myRsvp === "attending"
-                          ? "bg-emerald-600 text-white"
-                          : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
-                      }`}
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {t("meetings.attending")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRsvp(m, "not_attending")}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
-                        m.myRsvp === "not_attending"
-                          ? "bg-rose-600 text-white"
-                          : "bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300"
-                      }`}
-                    >
-                      <XCircle className="h-3.5 w-3.5" />
-                      {t("meetings.notAttending")}
-                    </button>
-                    {m.mySeenAt ? (
-                      <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                        {t("meetings.seen")}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                    {m.status === "completed" && m.attendeesCount > 0 && (
+                      <span className="inline-flex items-center gap-1 font-medium" title="Attended">
+                        <Users className="h-3 w-3" />
+                        {m.attendeesCount}
                       </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => handleMarkSeen(m)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+                    )}
+                    {m.canViewResponses && m.responseSummary && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                        title={`${m.responseSummary.attending} attending · ${m.responseSummary.seen} seen`}
                       >
-                        <Eye className="h-3.5 w-3.5" />
-                        {t("meetings.markSeen")}
-                      </button>
+                        <Eye className="h-3 w-3" />
+                        {m.responseSummary.seen}
+                        {m.responseSummary.attending > 0 && (
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            · ✓{m.responseSummary.attending}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    {m.minutes && (
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        {t("meetings.hasMom")}
+                      </span>
+                    )}
+                    {m.resolutions && (
+                      <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                        {t("meetings.hasResolutions")}
+                      </span>
                     )}
                   </div>
-                )}
-
-                {m.agenda && !m.minutesOnly && (
-                  <div className="rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
-                    <p className="font-semibold text-slate-700 dark:text-slate-200">Agenda</p>
-                    <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
-                      {m.agenda}
-                    </p>
-                  </div>
-                )}
-
-                {m.minutes && (
-                  <div className="rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
-                    <p className="font-semibold text-slate-700 dark:text-slate-200">
-                      Minutes of Meeting (MoM)
-                    </p>
-                    <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
-                      {m.minutes}
-                    </p>
-                  </div>
-                )}
-
-                {m.resolutions && (
-                  <div className="rounded-xl bg-indigo-50/70 p-3 text-xs ring-1 ring-indigo-100 dark:bg-indigo-500/10 dark:ring-indigo-500/20">
-                    <p className="font-semibold text-indigo-800 dark:text-indigo-300">
-                      Passed Resolutions
-                    </p>
-                    <p className="mt-1 whitespace-pre-wrap text-indigo-900 dark:text-indigo-200">
-                      {m.resolutions}
-                    </p>
-                  </div>
-                )}
+                  <span className="font-semibold text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+                    {t("meetings.viewDetails")} →
+                  </span>
+                </div>
               </article>
             ))}
           </div>
           <Pagination pagination={pagination} onPageChange={setPage} />
         </>
       )}
+
+      <Modal
+        open={Boolean(activeMeeting)}
+        onClose={() => setActiveMeetingId(null)}
+        title={activeMeeting?.title || ""}
+        subtitle={
+          activeMeeting
+            ? [
+                formatDate(activeMeeting.meetingDate, lang),
+                activeMeeting.meetingTime ? formatMeetingTime(activeMeeting.meetingTime) : "",
+                !activeMeeting.minutesOnly ? activeMeeting.location : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            : ""
+        }
+        maxWidth="max-w-xl"
+      >
+        {activeMeeting && (
+          <div className="space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold uppercase ${
+                    activeMeeting.meetingType === "committee" && activeMeeting.audience === "committee"
+                      ? "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                      : "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                  }`}
+                >
+                  {activeMeeting.meetingType === "committee" && activeMeeting.audience === "committee" && (
+                    <Lock className="h-3 w-3" />
+                  )}
+                  {activeMeeting.meetingType}
+                </span>
+                <StatusBadge status={activeMeeting.status} />
+                {renderAudienceBadge(activeMeeting)}
+                {activeMeeting.status === "completed" && activeMeeting.attendeesCount > 0 && (
+                  <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                    <Users className="h-3.5 w-3.5" />
+                    {activeMeeting.attendeesCount} attended
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {activeMeeting.status === "scheduled" && activeMeeting.canRsvp && !activeMeeting.minutesOnly && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 p-2.5 dark:bg-slate-800/60">
+                <button
+                  type="button"
+                  onClick={() => handleRsvp(activeMeeting, "attending")}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                    activeMeeting.myRsvp === "attending"
+                      ? "bg-emerald-600 text-white"
+                      : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  }`}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {t("meetings.attending")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRsvp(activeMeeting, "not_attending")}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                    activeMeeting.myRsvp === "not_attending"
+                      ? "bg-rose-600 text-white"
+                      : "bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300"
+                  }`}
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  {t("meetings.notAttending")}
+                </button>
+                {activeMeeting.mySeenAt ? (
+                  <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    {t("meetings.seen")}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleMarkSeen(activeMeeting)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    {t("meetings.markSeen")}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {activeMeeting.agenda && !activeMeeting.minutesOnly && (
+              <div className="rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Agenda
+                </p>
+                <p className="mt-1 whitespace-pre-wrap text-slate-700 dark:text-slate-200">
+                  {activeMeeting.agenda}
+                </p>
+              </div>
+            )}
+
+            {activeMeeting.minutes && (
+              <div className="rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Minutes (MoM)
+                </p>
+                <p className="mt-1 whitespace-pre-wrap text-slate-700 dark:text-slate-200">
+                  {activeMeeting.minutes}
+                </p>
+              </div>
+            )}
+
+            {activeMeeting.resolutions && (
+              <div className="rounded-r-xl border-l-2 border-indigo-500 bg-indigo-50/60 p-3 text-xs dark:bg-indigo-500/10">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-700 dark:text-indigo-300">
+                  Passed Resolutions
+                </p>
+                <p className="mt-1 whitespace-pre-wrap text-indigo-950 dark:text-indigo-100">
+                  {activeMeeting.resolutions}
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+              {activeMeeting.canViewResponses && (
+                <button
+                  type="button"
+                  onClick={() => openResponses(activeMeeting)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  {t("meetings.responsesBtn")}
+                  {activeMeeting.responseSummary
+                    ? ` (${activeMeeting.responseSummary.attending}/${activeMeeting.responseSummary.seen})`
+                    : ""}
+                </button>
+              )}
+              {!activeMeeting.minutesOnly && (
+                <button
+                  type="button"
+                  onClick={() => shareMeetingWhatsApp(activeMeeting)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  {t("common.share")}
+                </button>
+              )}
+              {canManageMeetings && !activeMeeting.minutesOnly && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = activeMeeting;
+                      setActiveMeetingId(null);
+                      openEdit(target);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    {t("common.edit")}
+                  </button>
+                  {activeMeeting.status === "completed" ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReopenReason("");
+                        setReopenTarget(activeMeeting);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      {t("meetings.reopen")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(activeMeeting)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {t("common.delete")}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={showModal}
@@ -686,26 +806,127 @@ export default function MeetingsPage() {
                 <option value="committee">Managing Committee</option>
               </select>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className={labelCls}>Date</label>
-                <input
-                  required
-                  type="date"
-                  value={meetingDate}
-                  onChange={(e) => setMeetingDate(e.target.value)}
-                  className={inputCls}
-                />
-              </div>
-              <div>
+            <div>
+              <label className={labelCls}>Date</label>
+              <input
+                required
+                type="date"
+                value={meetingDate}
+                onChange={(e) => setMeetingDate(e.target.value)}
+                className={inputCls}
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <div className="flex items-center justify-between gap-2">
                 <label className={labelCls}>{t("meetings.time")}</label>
-                <input
-                  type="time"
-                  value={meetingTime}
-                  onChange={(e) => setMeetingTime(e.target.value)}
-                  className={inputCls}
-                />
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      ["10:00", "10 AM"],
+                      ["11:00", "11 AM"],
+                      ["18:00", "6 PM"],
+                      ["20:00", "8 PM"],
+                    ] as const
+                  ).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setMeetingTime(val)}
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition ${
+                        meetingTime === val
+                          ? "bg-indigo-600 text-white"
+                          : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
               </div>
+              {(() => {
+                const match = /^(\d{2}):(\d{2})$/.exec(meetingTime);
+                const h24 = match ? Number(match[1]) : null;
+                const mm = match ? match[2] : "00";
+                const isPm = h24 !== null ? h24 >= 12 : true;
+                const h12 = h24 === null ? "" : String(h24 % 12 === 0 ? 12 : h24 % 12);
+                const baseMins = ["00", "05", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55"];
+                const mins = match && !baseMins.includes(mm) ? [...baseMins, mm].sort() : baseMins;
+                const applyTime = (nextH12: string, nextMm: string, nextPm: boolean) => {
+                  if (!nextH12) {
+                    setMeetingTime("");
+                    return;
+                  }
+                  const rawH = Number(nextH12) % 12;
+                  const computed24 = nextPm ? rawH + 12 : rawH;
+                  setMeetingTime(`${String(computed24).padStart(2, "0")}:${nextMm}`);
+                };
+                return (
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <select
+                      value={h12}
+                      onChange={(e) => applyTime(e.target.value, mm, isPm)}
+                      aria-label="Hour"
+                      className="w-20 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    >
+                      <option value="">--</option>
+                      {Array.from({ length: 12 }, (_, i) => String(i + 1)).map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="font-bold text-slate-400">:</span>
+                    <select
+                      value={h12 ? mm : "00"}
+                      disabled={!h12}
+                      onChange={(e) => applyTime(h12, e.target.value, isPm)}
+                      aria-label="Minute"
+                      className="w-20 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    >
+                      {mins.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="inline-flex overflow-hidden rounded-xl border border-slate-300 dark:border-slate-700">
+                      <button
+                        type="button"
+                        disabled={!h12}
+                        onClick={() => applyTime(h12, mm, false)}
+                        className={`px-3 py-2 text-xs font-semibold transition disabled:opacity-50 ${
+                          h12 && !isPm
+                            ? "bg-indigo-600 text-white"
+                            : "bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300"
+                        }`}
+                      >
+                        AM
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!h12}
+                        onClick={() => applyTime(h12, mm, true)}
+                        className={`border-l border-slate-300 px-3 py-2 text-xs font-semibold transition disabled:opacity-50 dark:border-slate-700 ${
+                          h12 && isPm
+                            ? "bg-indigo-600 text-white"
+                            : "bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300"
+                        }`}
+                      >
+                        PM
+                      </button>
+                    </div>
+                    {h12 && (
+                      <button
+                        type="button"
+                        onClick={() => setMeetingTime("")}
+                        className="rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
             <div>
               <label className={labelCls}>Location / Venue</label>

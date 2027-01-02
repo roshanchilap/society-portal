@@ -867,4 +867,160 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   );
   const mtgAuditAfterReopen = (await req("/api/directory/audit-log", "GET", chairToken)).data.logs;
   assert.ok(mtgAuditAfterReopen.some((l) => l.action === "meeting.reopen" && l.entityId === timedId));
+
+  // ---------- Document Requests & Letterhead PDF ----------
+  // 1. Update letterhead settings (chair/sec only; owner rejected 403)
+  assert.equal(
+    (await req("/api/documents/settings", "PUT", ownerATok, { refPrefix: "HACK" })).status,
+    403,
+  );
+  const lhSave = await req("/api/documents/settings", "PUT", chairToken, {
+    nameEn: "Sai Pooja Co-Op. Housing Society Ltd.",
+    nameMr: "साई पुजा को.ऑप.हौसिंग सोसायटी लि.",
+    regNoEn: "N.B.O.M./CIDCO/HSG/(T.C.)/9632/JTR/Year 2022-2023",
+    email: "saipoojasoc@gmail.com",
+    refPrefix: "SPCHS",
+    sealKey: `societies/${ownerALogin.data.society.id}/seal/fake-seal.png`,
+    signatures: { chairman: `societies/${ownerALogin.data.society.id}/signatures/chair.png` },
+  });
+  assert.equal(lhSave.status, 200);
+  assert.equal(lhSave.data.letterhead.refPrefix, "SPCHS");
+
+  // Non-committee must NOT receive sealKey or signatures
+  const ownerSettings = await req("/api/documents/settings", "GET", ownerATok);
+  assert.equal(ownerSettings.status, 200);
+  assert.equal(ownerSettings.data.letterhead.sealKey, undefined);
+  assert.equal(ownerSettings.data.letterhead.signatures, undefined);
+
+  // 2. Create a fresh flat & active tenant for document request tests (existing tenantToken is expired)
+  const docFlatRes = await req("/api/flats", "POST", chairToken, {
+    flatNo: "D-101",
+    floor: 1,
+    type: "2BHK",
+    areaSqft: 850,
+  });
+  assert.equal(docFlatRes.status, 201);
+  const ownerAFlatId = docFlatRes.data.flat.id;
+  const socId = ownerALogin.data.society.id;
+  sqlite
+    .prepare(`UPDATE society_members SET flat_id = ? WHERE society_id = ? AND user_id = ?`)
+    .run(ownerAFlatId, socId, ownerAId);
+  const ownerADocLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "8222222201",
+    password: "ownerapassword",
+  });
+  assert.equal(ownerADocLogin.status, 200);
+  const ownerADocTok = ownerADocLogin.data.token;
+
+  await req("/api/directory/members", "POST", chairToken, {
+    name: "Doc Tenant",
+    mobile: "8222222299",
+    role: "tenant",
+    flatId: ownerAFlatId,
+    password: "tenantpassword",
+  });
+  const docTenantLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "8222222299",
+    password: "tenantpassword",
+  });
+  assert.equal(docTenantLogin.status, 200);
+  const docTenantTok = docTenantLogin.data.token;
+
+  // Tenant can request residence_proof only (no_dues rejected 403)
+  assert.equal(
+    (await req("/api/documents", "POST", docTenantTok, { docType: "no_dues", reason: "Try" })).status,
+    403,
+  );
+  const tenantDoc = await req("/api/documents", "POST", docTenantTok, {
+    docType: "residence_proof",
+    language: "mr",
+    reason: "Passport address proof",
+  });
+  assert.equal(tenantDoc.status, 201);
+
+  // 3. Create an unpaid bill for ownerA flat to test dues blocking & override
+  sqlite
+    .prepare(
+      `INSERT INTO bills (id, society_id, flat_id, period, bill_no, total_paise, arrears_paise, interest_paise, paid_paise, advance_applied_paise, due_date, status, created_by, created_at)
+       VALUES ('bill-doc-dues', ?, ?, '2027-02', '2027-02-DOC', 180000, 0, 0, 0, 0, '2027-02-28', 'issued', ?, '2027-02-01T00:00:00.000Z')`,
+    )
+    .run(socId, ownerAFlatId, ownerAId);
+
+  const noDuesReq = await req("/api/documents", "POST", ownerADocTok, {
+    docType: "no_dues",
+    language: "en",
+    reason: "Personal record",
+  });
+  assert.equal(noDuesReq.status, 201);
+  // Secretary review allowed
+  assert.equal(
+    (await req(`/api/documents/${noDuesReq.data.request.id}/review`, "POST", secToken, { reviewNote: "Checked dues" })).status,
+    200,
+  );
+  // Approve strictly blocked while dues pending (409 DUES_PENDING)
+  const ndBlock = await req(`/api/documents/${noDuesReq.data.request.id}/approve`, "POST", chairToken, {});
+  assert.equal(ndBlock.status, 409);
+  assert.equal(ndBlock.data.error, "DUES_PENDING");
+
+  // 4. NOC for loan with pending dues: requires override reason (409), succeeds with reason (200) -> Ref SPCHS/YYYY/001
+  const nocLoanReq = await req("/api/documents", "POST", ownerADocTok, {
+    docType: "noc_loan",
+    language: "en",
+    reason: "Bank home loan",
+    details: { bankName: "SBI Panvel" },
+  });
+  assert.equal(nocLoanReq.status, 201);
+  const nocBlock = await req(`/api/documents/${nocLoanReq.data.request.id}/approve`, "POST", chairToken, {});
+  assert.equal(nocBlock.status, 409);
+  assert.equal(nocBlock.data.error, "DUES_OVERRIDE_REQUIRED");
+  const nocApprove = await req(`/api/documents/${nocLoanReq.data.request.id}/approve`, "POST", chairToken, {
+    duesOverrideReason: "Dues will be settled at bank disbursement",
+  });
+  assert.equal(nocApprove.status, 200);
+  const yearNow = new Date().getUTCFullYear();
+  assert.equal(nocApprove.data.request.referenceNo, `SPCHS/${yearNow}/001`);
+
+  // Owner reading issued letter snapshot must NOT see sealKey/signatures
+  const ownerDocView = await req(`/api/documents/${nocLoanReq.data.request.id}`, "GET", ownerADocTok);
+  assert.equal(ownerDocView.status, 200);
+  const ownerSnap = JSON.parse(ownerDocView.data.request.letterSnapshotJson);
+  assert.equal(ownerSnap.letterhead.sealKey, undefined);
+  assert.equal(ownerSnap.letterhead.signatures, undefined);
+
+  // Other owner cannot view ownerA's request
+  assert.equal((await req(`/api/documents/${nocLoanReq.data.request.id}`, "GET", ownerBTok)).status, 403);
+
+  // 5. Cancel issued letter locks reference number; next issued letter gets 002 (never reuses 001)
+  assert.equal((await req(`/api/documents/${nocLoanReq.data.request.id}/cancel`, "POST", chairToken, {})).status, 400);
+  const cancelRes = await req(`/api/documents/${nocLoanReq.data.request.id}/cancel`, "POST", chairToken, {
+    reason: "Wrong bank branch name",
+  });
+  assert.equal(cancelRes.status, 200);
+  assert.equal(cancelRes.data.request.status, "cancelled");
+  assert.equal(cancelRes.data.request.referenceNo, `SPCHS/${yearNow}/001`);
+
+  const tenantApprove = await req(`/api/documents/${tenantDoc.data.request.id}/approve`, "POST", chairToken, {});
+  assert.equal(tenantApprove.status, 200);
+  assert.equal(tenantApprove.data.request.referenceNo, `SPCHS/${yearNow}/002`);
+  const tSnap = JSON.parse(tenantApprove.data.request.letterSnapshotJson);
+  assert.equal(tSnap.language, "mr");
+  assert.ok(tSnap.heading.includes("निवासी"));
+
+  // 6. Maker-checker: chair cannot approve own request
+  const chairOwnReq = await req("/api/documents", "POST", chairToken, {
+    docType: "general",
+    reason: "Self letter",
+  });
+  assert.equal(chairOwnReq.status, 201);
+  assert.equal(
+    (await req(`/api/documents/${chairOwnReq.data.request.id}/approve`, "POST", chairToken, {})).status,
+    403,
+  );
+  // Secretary CAN approve Chairman's own request
+  assert.equal(
+    (await req(`/api/documents/${chairOwnReq.data.request.id}/approve`, "POST", secToken, {})).status,
+    200,
+  );
 });

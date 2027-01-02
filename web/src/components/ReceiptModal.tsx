@@ -1,6 +1,6 @@
 import { Printer, X } from "lucide-react";
 import { createPortal } from "react-dom";
-import { getLocale } from "../lib/format";
+import { formatDate, getLocale } from "../lib/format";
 import { amountToWords, amountToWordsMr } from "../lib/numberToWords";
 import { useScrollLock } from "../lib/useScrollLock";
 import { useLangStore, useT } from "../store/langStore";
@@ -128,7 +128,7 @@ export default function ReceiptModal({
             </div>
             <div className="font-bold tracking-wide">RECEIPT</div>
             <div>
-              Date: <b>{new Date(receipt.date).toLocaleDateString(getLocale(lang))}</b>
+              Date: <b>{formatDate(receipt.date, lang)}</b>
             </div>
           </div>
 

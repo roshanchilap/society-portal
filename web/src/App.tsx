@@ -7,11 +7,11 @@ import CommitteePage from "./pages/CommitteePage";
 import ComplaintsPage from "./pages/ComplaintsPage";
 import ContactsPage from "./pages/ContactsPage";
 import DashboardPage from "./pages/DashboardPage";
+import DocumentsPage from "./pages/DocumentsPage";
 import ExpensesPage from "./pages/ExpensesPage";
 import FlatsPage from "./pages/FlatsPage";
 import LoginPage from "./pages/LoginPage";
 import MeetingsPage from "./pages/MeetingsPage";
-import MembersPage from "./pages/MembersPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import NoticesPage from "./pages/NoticesPage";
 import ProfilePage from "./pages/ProfilePage";
@@ -116,10 +116,14 @@ export default function App() {
         />
         <Route
           path="/members"
+          element={<Navigate to="/committee?tab=members" replace />}
+        />
+        <Route
+          path="/documents"
           element={
             <ProtectedRoute>
               <Layout>
-                <MembersPage />
+                <DocumentsPage />
               </Layout>
             </ProtectedRoute>
           }

@@ -370,7 +370,7 @@ export default function NoticesPage() {
                           n.isExpired ? "text-rose-500" : "text-slate-400 dark:text-slate-500"
                         }`}
                       >
-                        {n.isExpired ? "Expired" : `Till ${n.expiresAt}`}
+                        {n.isExpired ? "Expired" : `Till ${formatDate(n.expiresAt, lang)}`}
                       </span>
                     )}
                   </div>

@@ -140,6 +140,14 @@ authRoutes.post("/login", async (c) => {
     await clearFailedLogin(db, lockKey);
     const now = nowIso();
     await db.update(users).set({ lastLoginAt: now }).where(eq(users.id, user.id));
+    await writeAuditLog(db, {
+      societyId: null,
+      userId: user.id,
+      action: "auth.login",
+      entity: "user",
+      entityId: user.id,
+      diff: { role: "superadmin", name: user.name },
+    });
     const token = await signJwt(
       {
         sub: user.id,
@@ -232,6 +240,14 @@ authRoutes.post("/login", async (c) => {
 
   await clearFailedLogin(db, lockKey);
   await db.update(users).set({ lastLoginAt: now }).where(eq(users.id, user.id));
+  await writeAuditLog(db, {
+    societyId: society.id,
+    userId: user.id,
+    action: "auth.login",
+    entity: "user",
+    entityId: user.id,
+    diff: { role: member.role, name: user.name },
+  });
 
   const token = await signJwt(
     {
@@ -446,6 +462,15 @@ authRoutes.post("/accept-invite", async (c) => {
       note: "Joined via owner invite",
     });
   }
+
+  await writeAuditLog(db, {
+    societyId: society.id,
+    userId,
+    action: "auth.accept_invite",
+    entity: "invite",
+    entityId: invite.id,
+    diff: { role: invite.role, name: existingUser?.name ?? name },
+  });
 
   const token = await signJwt(
     {
@@ -689,6 +714,24 @@ authRoutes.patch("/profile", requireAuth, async (c) => {
       .where(
         and(eq(societyMembers.societyId, auth.societyId), eq(societyMembers.userId, auth.sub)),
       );
+  }
+
+  const profileFields: string[] = [];
+  if (nextName !== user.name) profileFields.push("name");
+  if (nextMobile !== user.mobile) profileFields.push("mobile");
+  if (nextAvatarKey !== user.avatarKey) profileFields.push("avatar");
+  if (body.directoryOptIn !== undefined && auth.societyId !== "__platform__") {
+    profileFields.push("directoryOptIn");
+  }
+  if (profileFields.length > 0) {
+    await writeAuditLog(db, {
+      societyId: auth.societyId === "__platform__" ? null : auth.societyId,
+      userId: auth.sub,
+      action: "auth.profile_update",
+      entity: "user",
+      entityId: auth.sub,
+      diff: { actorRole: auth.role, name: nextName, fields: profileFields },
+    });
   }
 
   return c.json({

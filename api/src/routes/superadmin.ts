@@ -326,15 +326,16 @@ superadminRoutes.patch("/societies/:id", async (c) => {
           mustChangePassword: true,
         })
         .where(eq(users.id, userId));
-      await writeAuditLog(db, {
-        societyId,
-        userId: c.get("auth").sub,
-        action: "superadmin.chairman_recovery",
-        entity: "user",
-        entityId: userId,
-        diff: { mobile },
-      });
     }
+
+    await writeAuditLog(db, {
+      societyId,
+      userId: c.get("auth").sub,
+      action: "superadmin.chairman_recovery",
+      entity: "user",
+      entityId: userId,
+      diff: { mobile, name, createdNewUser: !existingUser },
+    });
 
     const [existingMember] = await db
       .select()

@@ -18,9 +18,10 @@ import ConfirmModal from "../components/ConfirmModal";
 import Modal from "../components/Modal";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatusBadge } from "../components/ui";
 import { downloadCsv } from "../lib/csvExport";
+import { formatDate } from "../lib/format";
 import { digitsOnly10, INVALID_MOBILE_MSG, normalizeIndianMobile } from "../lib/phone";
 import { useAuthStore } from "../store/authStore";
-import { useT } from "../store/langStore";
+import { useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 
 interface Flat {
@@ -53,6 +54,7 @@ export default function FlatsPage() {
   const role = useAuthStore((s) => s.role);
   const canManageFlats = role === "chairman" || role === "secretary";
   const canDeleteFlat = role === "chairman";
+  const lang = useLangStore((s) => s.lang);
   const t = useT();
   const [flats, setFlats] = useState<Flat[]>([]);
   const [loading, setLoading] = useState(true);
@@ -661,7 +663,7 @@ export default function FlatsPage() {
                 onChange={(e) => setFloor(e.target.value)}
                 className={inputCls}
               >
-                <option value="0">Ground (0)</option>
+                <option value="0">{t("flats.groundFloor")}</option>
                 {Array.from({ length: 20 }, (_, i) => i + 1).map((n) => (
                   <option key={n} value={String(n)}>
                     Floor {n}
@@ -761,7 +763,7 @@ export default function FlatsPage() {
                     <StatusBadge status={f.status} />
                   </div>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Floor {f.floor} · {f.type} · {f.areaSqft} sq ft
+                    {f.floor === 0 ? t("flats.groundFloor") : `Floor ${f.floor}`} · {f.type} · {f.areaSqft} sq ft
                   </p>
                 </div>
                 {canManageFlats && (
@@ -822,7 +824,9 @@ export default function FlatsPage() {
                     <td className="px-5 py-3.5 font-semibold text-slate-900 dark:text-white">
                       {f.flatNo}
                     </td>
-                    <td className="px-5 py-3.5 text-slate-600 dark:text-slate-300">{f.floor}</td>
+                    <td className="px-5 py-3.5 text-slate-600 dark:text-slate-300">
+                      {f.floor === 0 ? t("flats.groundFloor") : f.floor}
+                    </td>
                     <td className="px-5 py-3.5 text-slate-600 dark:text-slate-300">{f.type}</td>
                     <td className="px-5 py-3.5 text-slate-600 dark:text-slate-300">
                       {f.areaSqft} sq ft
@@ -929,7 +933,7 @@ export default function FlatsPage() {
                           </p>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
                             {m.mobile}
-                            {m.validTo ? ` · Expires ${m.validTo.slice(0, 10)}` : ""}
+                            {m.validTo ? ` · Expires ${formatDate(m.validTo.slice(0, 10), lang)}` : ""}
                           </p>
                         </div>
                         <button
@@ -1070,7 +1074,7 @@ export default function FlatsPage() {
                             {h.name}
                           </span>
                           <span className="text-slate-500">
-                            {h.startDate.slice(0, 10)} → {h.endDate ? h.endDate.slice(0, 10) : "Present"}
+                            {formatDate(h.startDate.slice(0, 10), lang)} → {h.endDate ? formatDate(h.endDate.slice(0, 10), lang) : "Present"}
                           </span>
                         </li>
                       ))}

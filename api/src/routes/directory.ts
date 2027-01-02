@@ -964,6 +964,13 @@ directoryRoutes.patch(
       });
     }
 
+    const [targetUser] = await db
+      .select({ name: users.name, mobile: users.mobile })
+      .from(users)
+      .where(eq(users.id, target.userId))
+      .limit(1);
+
+    const changedFields: string[] = [];
     if (body.mobile !== undefined) {
       const normalized = normalizeIndianMobile(body.mobile);
       if (!normalized) {
@@ -980,11 +987,14 @@ directoryRoutes.patch(
           409,
         );
       }
+      if (normalized !== targetUser?.mobile) changedFields.push("mobile");
+      if (body.name?.trim() && body.name.trim() !== targetUser?.name) changedFields.push("name");
       await db
         .update(users)
         .set({ mobile: normalized, ...(body.name?.trim() ? { name: body.name.trim() } : {}) })
         .where(eq(users.id, target.userId));
     } else if (body.name?.trim()) {
+      if (body.name.trim() !== targetUser?.name) changedFields.push("name");
       await db.update(users).set({ name: body.name.trim() }).where(eq(users.id, target.userId));
     }
 
@@ -1006,13 +1016,34 @@ directoryRoutes.patch(
       }
     }
 
+    const nextFlatId = body.flatId !== undefined ? body.flatId || null : target.flatId;
+    if (nextFlatId !== target.flatId) changedFields.push("flat");
+    if (nextRole !== target.role) changedFields.push("role");
+
     await db
       .update(societyMembers)
       .set({
-        flatId: body.flatId !== undefined ? body.flatId || null : target.flatId,
+        flatId: nextFlatId,
         role: nextRole,
       })
       .where(eq(societyMembers.id, target.id));
+
+    if (changedFields.length > 0) {
+      await writeAuditLog(db, {
+        societyId: auth.societyId,
+        userId: auth.sub,
+        action: "member.update",
+        entity: "member",
+        entityId: target.id,
+        diff: {
+          actorRole: auth.role,
+          name: body.name?.trim() || targetUser?.name || null,
+          role: nextRole,
+          ...(nextRole !== target.role ? { oldRole: target.role } : {}),
+          fields: changedFields,
+        },
+      });
+    }
 
     return c.json({ ok: true });
   },

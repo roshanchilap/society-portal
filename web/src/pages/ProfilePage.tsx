@@ -5,6 +5,7 @@ import AvatarCropModal from "../components/AvatarCropModal";
 import ProtectedImage from "../components/ProtectedImage";
 import { PageHeader, StatusBadge } from "../components/ui";
 import { uploadCompressedImage } from "../lib/compressImage";
+import { formatDate } from "../lib/format";
 import { digitsOnly10, INVALID_MOBILE_MSG, normalizeIndianMobile } from "../lib/phone";
 import {
   getPushStatus,
@@ -13,7 +14,7 @@ import {
   unsubscribeFromPush,
 } from "../lib/pushNotifications";
 import { useAuthStore } from "../store/authStore";
-import { useT } from "../store/langStore";
+import { useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 
 export default function ProfilePage() {
@@ -29,6 +30,7 @@ export default function ProfilePage() {
     updateUser,
     setDirectoryOptIn,
   } = useAuthStore();
+  const lang = useLangStore((s) => s.lang);
   const t = useT();
 
   const [name, setName] = useState(user?.name || "");
@@ -227,8 +229,8 @@ export default function ProfilePage() {
               {role === "tenant" && (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {flatOwnerName ? `Owner: ${flatOwnerName} · ` : ""}
-                  {validFrom ? `Tenancy: ${validFrom.slice(0, 10)}` : ""}
-                  {validFrom ? ` → ${validTo ? validTo.slice(0, 10) : "Ongoing"}` : ""}
+                  {validFrom ? `Tenancy: ${formatDate(validFrom.slice(0, 10), lang)}` : ""}
+                  {validFrom ? ` → ${validTo ? formatDate(validTo.slice(0, 10), lang) : "Ongoing"}` : ""}
                 </p>
               )}
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">

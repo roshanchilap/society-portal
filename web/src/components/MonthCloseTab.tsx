@@ -1312,13 +1312,13 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
                 <div>
                   Proposed By: {activeClosing?.proposedByName || "Pending"}
                   {activeClosing?.proposedAt
-                    ? ` (${new Date(activeClosing.proposedAt).toLocaleDateString("en-IN")})`
+                    ? ` (${formatDate(activeClosing.proposedAt, lang)})`
                     : ""}
                 </div>
                 <div>
                   Approved By: {activeClosing?.approvedByName || "Pending"}
                   {activeClosing?.approvedAt
-                    ? ` (${new Date(activeClosing.approvedAt).toLocaleDateString("en-IN")})`
+                    ? ` (${formatDate(activeClosing.approvedAt, lang)})`
                     : ""}
                 </div>
               </div>

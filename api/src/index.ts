@@ -10,6 +10,7 @@ import { authRoutes } from "./routes/auth";
 import { billingRoutes } from "./routes/billing";
 import { complaintRoutes } from "./routes/complaints";
 import { directoryRoutes } from "./routes/directory";
+import { documentRoutes } from "./routes/documents";
 import { expenseRoutes } from "./routes/expenses";
 import { fileRoutes } from "./routes/files";
 import { flatRoutes } from "./routes/flats";
@@ -68,6 +69,7 @@ app.route("/api/files", fileRoutes);
 app.route("/api/directory", directoryRoutes);
 app.route("/api/expenses", expenseRoutes);
 app.route("/api/meetings", meetingRoutes);
+app.route("/api/documents", documentRoutes);
 app.route("/api/superadmin", superadminRoutes);
 
 export { app };
