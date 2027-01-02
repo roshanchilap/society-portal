@@ -191,7 +191,7 @@ export default function MeetingsPage() {
         meetingDate,
         location,
         status,
-        attendeesCount: Number(attendeesCount || 0),
+        attendeesCount: status === "completed" ? Number(attendeesCount || 0) : 0,
         audience,
         ...(audience === "selected" ? { inviteeUserIds: selectedUserIds } : {}),
         ...(editing || audience !== "all" ? { publishMinutesToAll: audience !== "all" && publishMinutesToAll } : {}),
@@ -428,7 +428,7 @@ export default function MeetingsPage() {
                           {m.location}
                         </span>
                       )}
-                      {m.attendeesCount > 0 && (
+                      {m.status === "completed" && m.attendeesCount > 0 && (
                         <span className="inline-flex items-center gap-1">
                           <Users className="h-3.5 w-3.5" />
                           {m.attendeesCount} attended
@@ -617,14 +617,16 @@ export default function MeetingsPage() {
                 className={inputCls}
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className={status === "completed" ? "grid grid-cols-2 gap-2" : ""}>
               <div>
                 <label className={labelCls}>Status</label>
                 <select
                   value={status}
-                  onChange={(e) =>
-                    setStatus(e.target.value as "scheduled" | "completed" | "cancelled")
-                  }
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as "scheduled" | "completed" | "cancelled";
+                    setStatus(nextStatus);
+                    if (nextStatus !== "completed") setAttendeesCount("0");
+                  }}
                   className={inputCls}
                 >
                   <option value="scheduled">Scheduled</option>
@@ -632,16 +634,18 @@ export default function MeetingsPage() {
                   <option value="cancelled">Cancelled</option>
                 </select>
               </div>
-              <div>
-                <label className={labelCls}>Attendees</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={attendeesCount}
-                  onChange={(e) => setAttendeesCount(e.target.value)}
-                  className={inputCls}
-                />
-              </div>
+              {status === "completed" && (
+                <div>
+                  <label className={labelCls}>Attendees</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={attendeesCount}
+                    onChange={(e) => setAttendeesCount(e.target.value)}
+                    className={inputCls}
+                  />
+                </div>
+              )}
             </div>
           </div>
 
