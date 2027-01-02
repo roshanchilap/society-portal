@@ -522,6 +522,21 @@ flatRoutes.post("/import", requireRole("chairman", "secretary"), async (c) => {
       .values(toInsertMembers.slice(i, i + 5))
       .onConflictDoNothing();
   }
+  const importOwnershipRows = toInsertMembers.map((m) => ({
+    id: newId(),
+    societyId: auth.societyId,
+    flatId: m.flatId,
+    userId: m.userId,
+    startDate: now.slice(0, 10),
+    endDate: null,
+    note: "Added via flat CSV import",
+  }));
+  for (let i = 0; i < importOwnershipRows.length; i += 5) {
+    await db
+      .insert(ownershipHistory)
+      .values(importOwnershipRows.slice(i, i + 5))
+      .onConflictDoNothing();
+  }
   const occupiedIds = Array.from(occupiedFlatIds);
   for (let i = 0; i < occupiedIds.length; i += 20) {
     await db

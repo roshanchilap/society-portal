@@ -71,12 +71,12 @@ interface PageChunk {
  * and the signature/seal block stays intact on the last page.
  */
 export function paginateParagraphs(paragraphs: string[], isMr: boolean): PageChunk[] {
-  const charsPerLine = isMr ? 62 : 78;
-  const lineHeightPx = 28;
-  const paraGapPx = 16;
-  const headingAndSubjectPx = 128;
-  const sigBlockPx = 330; // signatures + seal + 23mm QR verification strip
-  const usableBodyPx = 740; // conservative budget inside 1123px A4 height
+  const charsPerLine = isMr ? 74 : 92;
+  const lineHeightPx = 25;
+  const paraGapPx = 11;
+  const headingAndSubjectPx = 104;
+  const sigBlockPx = 265; // signatures + seal + 23mm QR verification strip
+  const usableBodyPx = 830; // accurate budget inside 1123px A4 height (header/ref/padding/footer ≈ 270px)
 
   const estimateLines = (text: string) => Math.max(1, Math.ceil(text.length / charsPerLine));
   const estimateHeight = (text: string) => estimateLines(text) * lineHeightPx + paraGapPx;
@@ -382,13 +382,13 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
               style={{
                 position: "relative",
                 zIndex: 1,
-                marginTop: page.showHeading ? "34px" : "26px",
+                marginTop: page.showHeading ? "24px" : "20px",
                 flex: 1,
               }}
             >
               {page.showHeading && (
                 <>
-                  <div style={{ textAlign: "center", marginBottom: "24px" }}>
+                  <div style={{ textAlign: "center", marginBottom: "18px" }}>
                     <span
                       style={{
                         display: "inline-block",
@@ -403,7 +403,7 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
                     </span>
                   </div>
                   {snapshot.subject && (
-                    <div style={{ fontSize: "14px", marginBottom: "20px", lineHeight: 1.6 }}>
+                    <div style={{ fontSize: "13.5px", marginBottom: "16px", lineHeight: 1.55 }}>
                       <strong style={{ color: "#111827" }}>
                         {isMr ? "विषय :" : "Subject :"}
                       </strong>{" "}
@@ -413,9 +413,9 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
                 </>
               )}
 
-              <div style={{ fontSize: "14px", lineHeight: 1.9, color: "#1f2937" }}>
+              <div style={{ fontSize: "13.5px", lineHeight: 1.75, color: "#1f2937" }}>
                 {page.paragraphs.map((p, idx) => (
-                  <p key={idx} style={{ marginTop: 0, marginBottom: "15px", textAlign: "justify" }}>
+                  <p key={idx} style={{ marginTop: 0, marginBottom: "11px", textAlign: "justify" }}>
                     {p}
                   </p>
                 ))}
@@ -445,12 +445,12 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
                 style={{
                   position: "relative",
                   zIndex: 1,
-                  marginTop: "24px",
+                  marginTop: "14px",
                   flexShrink: 0,
                   breakInside: "avoid",
                 }}
               >
-                <div style={{ fontSize: "13px", fontWeight: 600, marginBottom: "14px", color: "#111827" }}>
+                <div style={{ fontSize: "13px", fontWeight: 600, marginBottom: "8px", color: "#111827" }}>
                   {isMr ? `करिता ${socName},` : `For ${socName},`}
                 </div>
 
@@ -517,8 +517,8 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
                 {(qrDataUrl || shortVerifyUrl) && (
                   <div
                     style={{
-                      marginTop: "18px",
-                      padding: "8px 12px",
+                      marginTop: "12px",
+                      padding: "6px 10px",
                       border: "1px solid #d1d5db",
                       borderRadius: "8px",
                       backgroundColor: "#f9fafb",

@@ -1524,4 +1524,101 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
     false,
     "tenant notifications must never include meetings",
   );
+
+  // 14. Directory owner add/update & CSV flat import automatically sync ownership_history
+  const dirFlat = await req("/api/flats", "POST", chairToken, {
+    flatNo: "D-202",
+    floor: 2,
+    type: "2BHK",
+    areaSqft: 850,
+  });
+  assert.equal(dirFlat.status, 201);
+  const dirAddRes = await req("/api/directory/members", "POST", chairToken, {
+    name: "Dir Owner",
+    mobile: "8444444401",
+    role: "owner",
+    flatId: dirFlat.data.flat.id,
+    password: "dirowner123",
+  });
+  assert.equal(dirAddRes.status, 201);
+  const dirOwnerLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "8444444401",
+    password: "dirowner123",
+  });
+  assert.equal(dirOwnerLogin.status, 200);
+  assert.equal(
+    (
+      await req("/api/documents", "POST", dirOwnerLogin.data.token, {
+        docType: "no_dues",
+        reason: "Added via directory",
+      })
+    ).status,
+    201,
+  );
+  // Demoting owner -> tenant via PATCH closes ownership_history so No Dues becomes 403
+  assert.equal(
+    (
+      await req(`/api/directory/members/${dirAddRes.data.id}`, "PATCH", chairToken, {
+        role: "tenant",
+      })
+    ).status,
+    200,
+  );
+  const dirTenantLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "8444444401",
+    password: "dirowner123",
+  });
+  assert.equal(
+    (
+      await req("/api/documents", "POST", dirTenantLogin.data.token, {
+        docType: "no_dues",
+        reason: "Should be blocked",
+      })
+    ).status,
+    403,
+  );
+
+  // CSV bulk import creates ownership_history for imported owner
+  const impRes = await req("/api/flats/import", "POST", chairToken, {
+    rows: [
+      {
+        flatNo: "D-303",
+        floor: 3,
+        type: "2BHK",
+        areaSqft: 900,
+        memberName: "Import Owner",
+        mobile: "8444444402",
+      },
+    ],
+  });
+  assert.equal(impRes.status, 201);
+  const impCred = impRes.data.credentials.find((c) => c.mobile === "8444444402");
+  assert.ok(impCred, "import must return temp credentials for imported owner");
+  const impLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "8444444402",
+    password: impCred.tempPassword,
+  });
+  assert.equal(impLogin.status, 200);
+  const impPwdChg = await req("/api/auth/profile", "PATCH", impLogin.data.token, {
+    currentPassword: impCred.tempPassword,
+    newPassword: "impowner123",
+  });
+  assert.equal(impPwdChg.status, 200);
+  const impFreshLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "8444444402",
+    password: "impowner123",
+  });
+  assert.equal(
+    (
+      await req("/api/documents", "POST", impFreshLogin.data.token, {
+        docType: "no_dues",
+        reason: "Added via CSV import",
+      })
+    ).status,
+    201,
+  );
 });

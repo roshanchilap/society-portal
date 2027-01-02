@@ -856,14 +856,41 @@ directoryRoutes.post(
           403,
         );
       }
+      const resolvedFlat = body.flatId !== undefined ? body.flatId || null : existingMember.flatId;
       await db
         .update(societyMembers)
         .set({
           role,
-          flatId: body.flatId !== undefined ? body.flatId || null : existingMember.flatId,
+          flatId: resolvedFlat,
           validTo: null,
+          ...(role === "owner" && resolvedFlat ? { isPrimary: true } : {}),
         })
         .where(eq(societyMembers.id, existingMember.id));
+      if (role === "owner" && resolvedFlat) {
+        const [existingOwn] = await db
+          .select({ id: ownershipHistory.id })
+          .from(ownershipHistory)
+          .where(
+            and(
+              eq(ownershipHistory.societyId, auth.societyId),
+              eq(ownershipHistory.flatId, resolvedFlat),
+              eq(ownershipHistory.userId, userId),
+              isNull(ownershipHistory.endDate),
+            ),
+          )
+          .limit(1);
+        if (!existingOwn) {
+          await db.insert(ownershipHistory).values({
+            id: newId(),
+            societyId: auth.societyId,
+            flatId: resolvedFlat,
+            userId,
+            startDate: now.slice(0, 10),
+            endDate: null,
+            note: "Updated as flat owner",
+          });
+        }
+      }
       return c.json({ ok: true, id: existingMember.id, updated: true, tempPassword }, 200);
     }
 
@@ -888,6 +915,32 @@ directoryRoutes.post(
       validFrom: now,
       directoryOptIn: false,
     });
+
+    if (role === "owner" && body.flatId) {
+      const [existingOwn] = await db
+        .select({ id: ownershipHistory.id })
+        .from(ownershipHistory)
+        .where(
+          and(
+            eq(ownershipHistory.societyId, auth.societyId),
+            eq(ownershipHistory.flatId, body.flatId),
+            eq(ownershipHistory.userId, userId),
+            isNull(ownershipHistory.endDate),
+          ),
+        )
+        .limit(1);
+      if (!existingOwn) {
+        await db.insert(ownershipHistory).values({
+          id: newId(),
+          societyId: auth.societyId,
+          flatId: body.flatId,
+          userId,
+          startDate: now.slice(0, 10),
+          endDate: null,
+          note: "Added as flat owner",
+        });
+      }
+    }
 
     await writeAuditLog(db, {
       societyId: auth.societyId,
@@ -1047,8 +1100,54 @@ directoryRoutes.patch(
       .set({
         flatId: nextFlatId,
         role: nextRole,
+        ...(nextRole === "owner" && nextFlatId ? { isPrimary: true } : {}),
+        ...((nextRole === "tenant" || nextRole === "family" || !nextFlatId) ? { isPrimary: false } : {}),
       })
       .where(eq(societyMembers.id, target.id));
+
+    // Keep ownership_history in sync for owner assignments/changes
+    const todayDate = nowIso().slice(0, 10);
+    if (
+      target.flatId &&
+      (nextFlatId !== target.flatId || nextRole === "tenant" || nextRole === "family")
+    ) {
+      await db
+        .update(ownershipHistory)
+        .set({ endDate: todayDate })
+        .where(
+          and(
+            eq(ownershipHistory.societyId, auth.societyId),
+            eq(ownershipHistory.flatId, target.flatId),
+            eq(ownershipHistory.userId, target.userId),
+            isNull(ownershipHistory.endDate),
+          ),
+        );
+    }
+    if (nextRole === "owner" && nextFlatId) {
+      const [existingOwn] = await db
+        .select({ id: ownershipHistory.id })
+        .from(ownershipHistory)
+        .where(
+          and(
+            eq(ownershipHistory.societyId, auth.societyId),
+            eq(ownershipHistory.flatId, nextFlatId),
+            eq(ownershipHistory.userId, target.userId),
+            isNull(ownershipHistory.endDate),
+          ),
+        )
+        .limit(1);
+      if (!existingOwn) {
+        await db.insert(ownershipHistory).values({
+          id: newId(),
+          societyId: auth.societyId,
+          flatId: nextFlatId,
+          userId: target.userId,
+          startDate: todayDate,
+          endDate: null,
+          note: "Updated as flat owner",
+        });
+      }
+    }
 
     if (changedFields.length > 0) {
       await writeAuditLog(db, {
