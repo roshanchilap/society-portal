@@ -1094,31 +1094,32 @@ export default function BillingPage() {
                             </div>
                           </td>
                           <td className="px-4 py-3.5">
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums">
-                              <span className="text-slate-700 dark:text-slate-200">
-                                {t("billing.base")} {formatCurrency(b.totalPaise, activeLang)}
-                              </span>
-                              {b.arrearsPaise > 0 && (
-                                <span className="text-slate-500 dark:text-slate-400">
-                                  · {t("billing.arrears")} +{formatCurrency(b.arrearsPaise, activeLang)}
-                                </span>
-                              )}
-                              {b.interestPaise > 0 && (
-                                <span className="font-medium text-rose-600 dark:text-rose-400">
-                                  · {t("billing.penalty")} +{formatCurrency(b.interestPaise, activeLang)}
-                                </span>
-                              )}
-                              {(b.advanceAppliedPaise ?? 0) > 0 && (
-                                <span className="font-medium text-indigo-600 dark:text-indigo-400">
-                                  · {t("billing.advanceAdjusted")} −{formatCurrency(b.advanceAppliedPaise ?? 0, activeLang)}
-                                </span>
-                              )}
-                              {b.paidPaise > 0 && (
-                                <span className="font-medium text-emerald-600 dark:text-emerald-400">
-                                  · {t("status.paid")} −{formatCurrency(b.paidPaise, activeLang)}
-                                </span>
-                              )}
+                            <div className="text-xs font-medium tabular-nums text-slate-700 dark:text-slate-200">
+                              {t("billing.base")} {formatCurrency(b.totalPaise, activeLang)}
                             </div>
+                            {(b.arrearsPaise > 0 ||
+                              b.interestPaise > 0 ||
+                              (b.advanceAppliedPaise ?? 0) > 0) && (
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                                {b.arrearsPaise > 0 && (
+                                  <span>
+                                    {t("billing.arrears")} +{formatCurrency(b.arrearsPaise, activeLang)}
+                                  </span>
+                                )}
+                                {b.interestPaise > 0 && (
+                                  <span className="font-medium text-rose-600 dark:text-rose-400">
+                                    {b.arrearsPaise > 0 ? "· " : ""}
+                                    {t("billing.penalty")} +{formatCurrency(b.interestPaise, activeLang)}
+                                  </span>
+                                )}
+                                {(b.advanceAppliedPaise ?? 0) > 0 && (
+                                  <span className="font-medium text-indigo-600 dark:text-indigo-400">
+                                    {b.arrearsPaise > 0 || b.interestPaise > 0 ? "· " : ""}
+                                    {t("billing.advanceAdjusted")} −{formatCurrency(b.advanceAppliedPaise ?? 0, activeLang)}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3.5 text-right text-sm font-bold tabular-nums text-slate-900 dark:text-white">
                             {formatCurrency(due, activeLang)}

@@ -509,6 +509,10 @@ export const meetings = sqliteTable(
     minutes: text("minutes").notNull().default(""),
     resolutions: text("resolutions").notNull().default(""),
     attendeesCount: integer("attendees_count").notNull().default(0),
+    audience: text("audience").notNull().default("all"), // all | committee | selected
+    publishMinutesToAll: integer("publish_minutes_to_all", { mode: "boolean" })
+      .notNull()
+      .default(false),
     attachmentKey: text("attachment_key"),
     createdBy: text("created_by")
       .notNull()
@@ -517,6 +521,29 @@ export const meetings = sqliteTable(
     updatedAt: text("updated_at").notNull(),
   },
   (t) => [index("idx_meetings_society_date").on(t.societyId, t.meetingDate)],
+);
+
+export const meetingInvitees = sqliteTable(
+  "meeting_invitees",
+  {
+    id: text("id").primaryKey(),
+    meetingId: text("meeting_id")
+      .notNull()
+      .references(() => meetings.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    societyId: text("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    rsvpStatus: text("rsvp_status"), // attending | not_attending | null
+    seenAt: text("seen_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("uq_meeting_invitees_meeting_user").on(t.meetingId, t.userId),
+    index("idx_meeting_invitees_society_user").on(t.societyId, t.userId),
+  ],
 );
 
 export const supportTickets = sqliteTable(

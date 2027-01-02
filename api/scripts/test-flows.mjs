@@ -689,4 +689,135 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
     utr: "998877665544",
   });
   assert.equal(crossFlatPay.status, 403); // newChairLogin also has mustChangePassword=true until changed!
+
+  // Meeting audience, RSVP, Seen & Publish Minutes tests (0027_meeting_audience.sql)
+  const ownerARes = await req("/api/directory/members", "POST", chairToken, {
+    name: "Owner Alpha",
+    mobile: "8222222201",
+    role: "owner",
+    password: "ownerapassword",
+  });
+  const ownerBRes = await req("/api/directory/members", "POST", chairToken, {
+    name: "Owner Beta",
+    mobile: "8222222202",
+    role: "owner",
+    password: "ownerbpassword",
+  });
+  const ownerALogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "8222222201",
+    password: "ownerapassword",
+  });
+  const ownerBLogin = await req("/api/auth/login", "POST", undefined, {
+    societySlug: "pilot",
+    mobile: "8222222202",
+    password: "ownerbpassword",
+  });
+  assert.equal(ownerALogin.status, 200);
+  assert.equal(ownerBLogin.status, 200);
+  const ownerAId = ownerALogin.data.user.id;
+  const ownerBId = ownerBLogin.data.user.id;
+  const ownerATok = ownerALogin.data.token;
+  const ownerBTok = ownerBLogin.data.token;
+
+  // Existing/default meeting without audience defaults to 'all'
+  sqlite
+    .prepare(
+      `INSERT INTO meetings (id, society_id, title, meeting_type, meeting_date, location, status, agenda, minutes, resolutions, attendees_count, created_by, created_at, updated_at)
+       VALUES ('mtg-legacy-all', ?, 'Legacy AGM', 'agm', '2026-12-01', 'Hall', 'completed', 'Old', 'Old MoM', '', 0, ?, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+    )
+    .run(ownerALogin.data.society.id, ownerAId);
+  const legacyMtg = await req("/api/meetings/mtg-legacy-all", "GET", ownerATok);
+  assert.equal(legacyMtg.status, 200);
+  assert.equal(legacyMtg.data.meeting.audience, "all");
+
+  // Committee-only meeting: committee (sec/chair) sees it; owner and tenant do NOT (list + direct fetch)
+  const commMtgRes = await req("/api/meetings", "POST", secToken, {
+    title: "Secret Committee Meet",
+    meetingType: "committee",
+    meetingDate: "2027-01-10",
+    agenda: "Committee budget",
+    minutes: "Approved committee minutes",
+  });
+  assert.equal(commMtgRes.status, 201);
+  assert.equal(commMtgRes.data.meeting.audience, "committee");
+  const commMtgId = commMtgRes.data.meeting.id;
+
+  const chairList = await req("/api/meetings", "GET", chairToken);
+  assert.ok(chairList.data.meetings.some((m) => m.id === commMtgId));
+  const ownerAListBefore = await req("/api/meetings", "GET", ownerATok);
+  assert.ok(!ownerAListBefore.data.meetings.some((m) => m.id === commMtgId));
+  assert.equal((await req(`/api/meetings/${commMtgId}`, "GET", ownerATok)).status, 404);
+  assert.equal((await req(`/api/meetings/${commMtgId}`, "GET", tenantToken)).status, 403);
+  assert.equal(
+    (await req(`/api/meetings/${commMtgId}/rsvp`, "POST", ownerATok, { rsvpStatus: "attending" })).status,
+    403,
+  );
+
+  // Publish minutes to all -> owner sees minutesOnly=true, agenda hidden, RSVP still 403
+  assert.equal(
+    (await req(`/api/meetings/${commMtgId}`, "PATCH", secToken, { publishMinutesToAll: true })).status,
+    200,
+  );
+  const ownerPub = await req(`/api/meetings/${commMtgId}`, "GET", ownerATok);
+  assert.equal(ownerPub.status, 200);
+  assert.equal(ownerPub.data.meeting.minutesOnly, true);
+  assert.equal(ownerPub.data.meeting.minutes, "Approved committee minutes");
+  assert.equal(ownerPub.data.meeting.agenda, "");
+  assert.equal(
+    (await req(`/api/meetings/${commMtgId}/rsvp`, "POST", ownerATok, { rsvpStatus: "attending" })).status,
+    403,
+  );
+
+  // Selected meeting: empty list rejected (400); selected member sees & RSVPs; non-selected does NOT
+  assert.equal(
+    (
+      await req("/api/meetings", "POST", chairToken, {
+        title: "Empty Selected",
+        meetingType: "sgm",
+        meetingDate: "2027-01-12",
+        audience: "selected",
+        inviteeUserIds: [],
+      })
+    ).status,
+    400,
+  );
+  const selMtgRes = await req("/api/meetings", "POST", chairToken, {
+    title: "Selected Owners Meet",
+    meetingType: "sgm",
+    meetingDate: "2027-01-15",
+    audience: "selected",
+    inviteeUserIds: [ownerAId],
+  });
+  assert.equal(selMtgRes.status, 201);
+  const selMtgId = selMtgRes.data.meeting.id;
+
+  assert.ok((await req("/api/meetings", "GET", ownerATok)).data.meetings.some((m) => m.id === selMtgId));
+  assert.ok(!(await req("/api/meetings", "GET", ownerBTok)).data.meetings.some((m) => m.id === selMtgId));
+  assert.equal((await req(`/api/meetings/${selMtgId}`, "GET", ownerBTok)).status, 404);
+  assert.equal(
+    (await req(`/api/meetings/${selMtgId}/rsvp`, "POST", ownerBTok, { rsvpStatus: "attending" })).status,
+    403,
+  );
+  assert.equal((await req(`/api/meetings/${selMtgId}/seen`, "POST", ownerATok)).status, 200);
+  assert.equal(
+    (await req(`/api/meetings/${selMtgId}/rsvp`, "POST", ownerATok, { rsvpStatus: "attending" })).status,
+    200,
+  );
+  const respRes = await req(`/api/meetings/${selMtgId}/responses`, "GET", chairToken);
+  assert.equal(respRes.status, 200);
+  assert.equal(respRes.data.summary.attending, 1);
+  assert.equal(respRes.data.summary.seen, 1);
+  assert.equal(respRes.data.responses.find((r) => r.userId === ownerAId).rsvpStatus, "attending");
+  assert.equal((await req(`/api/meetings/${selMtgId}/responses`, "GET", ownerATok)).status, 403);
+
+  // Audit log includes audience & inviteeCount
+  const mtgAudit = (await req("/api/directory/audit-log", "GET", chairToken)).data.logs;
+  const selCreateLog = mtgAudit.find((l) => l.action === "meeting.create" && l.entityId === selMtgId);
+  assert.ok(selCreateLog);
+  const selDiff = JSON.parse(selCreateLog.diffJson);
+  assert.equal(selDiff.audience, "selected");
+  assert.equal(selDiff.inviteeCount, 1);
+  // Make sure ownerBId was used cleanly
+  assert.ok(ownerBId);
 });

@@ -1,12 +1,18 @@
 import {
   Calendar,
+  Check,
+  CheckCircle2,
+  Eye,
   FileText,
+  Lock,
   MapPin,
   MessageCircle,
   Pencil,
   Plus,
+  Search,
   Trash2,
   Users,
+  XCircle,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { apiRequest } from "../api/client";
@@ -14,8 +20,9 @@ import ConfirmModal from "../components/ConfirmModal";
 import Modal from "../components/Modal";
 import { Pagination, type PaginationMeta } from "../components/Pagination";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatusBadge } from "../components/ui";
-import { COMMITTEE_ROLES, useAuthStore } from "../store/authStore";
-import { useT } from "../store/langStore";
+import { formatDateTime } from "../lib/format";
+import { useAuthStore } from "../store/authStore";
+import { translateRole, useLangStore, useT } from "../store/langStore";
 import { toast } from "../store/toastStore";
 
 interface Meeting {
@@ -29,13 +36,39 @@ interface Meeting {
   minutes: string;
   resolutions: string;
   attendeesCount: number;
+  audience: "all" | "committee" | "selected";
+  publishMinutesToAll?: boolean;
+  minutesOnly?: boolean;
+  canRsvp?: boolean;
+  canViewResponses?: boolean;
+  myRsvp?: "attending" | "not_attending" | null;
+  mySeenAt?: string | null;
+  inviteeCount?: number;
+  inviteeUserIds?: string[];
+  responseSummary?: { attending: number; notAttending: number; seen: number };
   createdByName: string;
+}
+
+interface MemberOption {
+  userId: string;
+  name: string;
+  role: string;
+  flatNo: string | null;
+}
+
+interface ResponseRow {
+  userId: string;
+  name: string;
+  role: string;
+  flatNo: string | null;
+  rsvpStatus: "attending" | "not_attending" | null;
+  seenAt: string | null;
 }
 
 export default function MeetingsPage() {
   const { role, society } = useAuthStore();
+  const lang = useLangStore((s) => s.lang);
   const t = useT();
-  const isCommittee = role ? COMMITTEE_ROLES.includes(role) : false;
   const canManageMeetings = role === "chairman" || role === "secretary";
   const [loading, setLoading] = useState(true);
 
@@ -51,11 +84,27 @@ export default function MeetingsPage() {
   const [location, setLocation] = useState("Society Clubhouse");
   const [status, setStatus] = useState<"scheduled" | "completed" | "cancelled">("scheduled");
   const [attendeesCount, setAttendeesCount] = useState("0");
+  const [audience, setAudience] = useState<"all" | "committee" | "selected">("all");
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [publishMinutesToAll, setPublishMinutesToAll] = useState(false);
+  const [memberOptions, setMemberOptions] = useState<MemberOption[]>([]);
+  const [memberSearch, setMemberSearch] = useState("");
   const [agenda, setAgenda] = useState("");
   const [minutes, setMinutes] = useState("");
   const [resolutions, setResolutions] = useState("");
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState<PaginationMeta | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const [responsesMeeting, setResponsesMeeting] = useState<Meeting | null>(null);
+  const [responses, setResponses] = useState<ResponseRow[]>([]);
+  const [responseSummary, setResponseSummary] = useState<{
+    total: number;
+    attending: number;
+    notAttending: number;
+    seen: number;
+  } | null>(null);
+  const [responsesLoading, setResponsesLoading] = useState(false);
 
   async function loadMeetings(targetPage = page) {
     const res = await apiRequest<{ meetings: Meeting[]; pagination?: PaginationMeta }>(
@@ -64,6 +113,16 @@ export default function MeetingsPage() {
     setMeetings(res.meetings);
     setPagination(res.pagination ?? null);
     setLoading(false);
+  }
+
+  async function ensureMemberOptions() {
+    if (!canManageMeetings || memberOptions.length > 0) return;
+    try {
+      const res = await apiRequest<{ members: MemberOption[] }>("/meetings/members");
+      setMemberOptions(res.members);
+    } catch {
+      // handled gracefully when opening selector
+    }
   }
 
   useEffect(() => {
@@ -77,6 +136,10 @@ export default function MeetingsPage() {
     setEditing(null);
     setTitle("");
     setMeetingType("agm");
+    setAudience("all");
+    setSelectedUserIds([]);
+    setPublishMinutesToAll(false);
+    setMemberSearch("");
     setMeetingDate(new Date().toISOString().slice(0, 10));
     setLocation("Society Clubhouse");
     setStatus("scheduled");
@@ -84,6 +147,7 @@ export default function MeetingsPage() {
     setAgenda("");
     setMinutes("");
     setResolutions("");
+    void ensureMemberOptions();
     setShowModal(true);
   }
 
@@ -91,6 +155,10 @@ export default function MeetingsPage() {
     setEditing(m);
     setTitle(m.title);
     setMeetingType(m.meetingType);
+    setAudience(m.audience || "all");
+    setSelectedUserIds(m.inviteeUserIds ?? []);
+    setPublishMinutesToAll(Boolean(m.publishMinutesToAll));
+    setMemberSearch("");
     setMeetingDate(m.meetingDate);
     setLocation(m.location);
     setStatus(m.status);
@@ -98,11 +166,24 @@ export default function MeetingsPage() {
     setAgenda(m.agenda);
     setMinutes(m.minutes);
     setResolutions(m.resolutions);
+    void ensureMemberOptions();
     setShowModal(true);
+  }
+
+  function toggleMember(userId: string) {
+    setSelectedUserIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId],
+    );
   }
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
+    if (saving) return;
+    if (audience === "selected" && selectedUserIds.length === 0) {
+      toast.error(t("meetings.selectMembersError"));
+      return;
+    }
+    setSaving(true);
     try {
       const payload = {
         title,
@@ -111,6 +192,9 @@ export default function MeetingsPage() {
         location,
         status,
         attendeesCount: Number(attendeesCount || 0),
+        audience,
+        ...(audience === "selected" ? { inviteeUserIds: selectedUserIds } : {}),
+        ...(editing || audience !== "all" ? { publishMinutesToAll: audience !== "all" && publishMinutesToAll } : {}),
         agenda,
         minutes,
         resolutions,
@@ -120,7 +204,7 @@ export default function MeetingsPage() {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
-        toast.success(t("meetings.toastCreated"));
+        toast.success(t("meetings.toastUpdated"));
       } else {
         await apiRequest("/meetings", {
           method: "POST",
@@ -132,6 +216,61 @@ export default function MeetingsPage() {
       await loadMeetings();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleRsvp(m: Meeting, rsvpStatus: "attending" | "not_attending") {
+    try {
+      const res = await apiRequest<{ rsvpStatus: "attending" | "not_attending"; seenAt: string }>(
+        `/meetings/${m.id}/rsvp`,
+        {
+          method: "POST",
+          body: JSON.stringify({ rsvpStatus }),
+        },
+      );
+      setMeetings((prev) =>
+        prev.map((item) =>
+          item.id === m.id ? { ...item, myRsvp: res.rsvpStatus, mySeenAt: res.seenAt } : item,
+        ),
+      );
+      toast.success(t("meetings.toastRsvpSaved"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
+    }
+  }
+
+  async function handleMarkSeen(m: Meeting) {
+    try {
+      const res = await apiRequest<{ seenAt: string }>(`/meetings/${m.id}/seen`, {
+        method: "POST",
+      });
+      setMeetings((prev) =>
+        prev.map((item) => (item.id === m.id ? { ...item, mySeenAt: res.seenAt } : item)),
+      );
+      toast.success(t("meetings.toastSeenSaved"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
+    }
+  }
+
+  async function openResponses(m: Meeting) {
+    setResponsesMeeting(m);
+    setResponses([]);
+    setResponseSummary(null);
+    setResponsesLoading(true);
+    try {
+      const res = await apiRequest<{
+        responses: ResponseRow[];
+        summary: { total: number; attending: number; notAttending: number; seen: number };
+      }>(`/meetings/${m.id}/responses`);
+      setResponses(res.responses);
+      setResponseSummary(res.summary);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
+    } finally {
+      setResponsesLoading(false);
     }
   }
 
@@ -151,7 +290,7 @@ export default function MeetingsPage() {
     const lines = [
       `*${society?.name || "Society"} — ${m.meetingType.toUpperCase()} Meeting*`,
       `*${m.title}*`,
-      `Date: ${m.meetingDate} | Venue: ${m.location}`,
+      `Date: ${m.meetingDate}${m.location ? ` | Venue: ${m.location}` : ""}`,
       m.agenda ? `\n*Agenda:*\n${m.agenda}` : "",
       m.resolutions ? `\n*Resolutions:*\n${m.resolutions}` : "",
     ].filter(Boolean);
@@ -164,6 +303,50 @@ export default function MeetingsPage() {
 
   const filtered =
     filter === "all" ? meetings : meetings.filter((m) => m.meetingType === filter);
+
+  const filteredMembers = memberOptions.filter((m) => {
+    const q = memberSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      m.name.toLowerCase().includes(q) ||
+      (m.flatNo || "").toLowerCase().includes(q) ||
+      m.role.toLowerCase().includes(q)
+    );
+  });
+
+  function renderAudienceBadge(m: Meeting) {
+    if (m.minutesOnly) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+          <FileText className="h-3 w-3" />
+          {t("meetings.minutesOnlyBadge")}
+        </span>
+      );
+    }
+    if (m.audience === "committee") {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+          <Lock className="h-3 w-3" />
+          {t("meetings.audienceCommittee")}
+        </span>
+      );
+    }
+    if (m.audience === "selected") {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
+          <Users className="h-3 w-3" />
+          {t("meetings.audienceSelected")}
+          {m.inviteeCount ? ` (${m.inviteeCount})` : ""}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+        <Users className="h-3 w-3" />
+        {t("meetings.audienceAll")}
+      </span>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -216,105 +399,165 @@ export default function MeetingsPage() {
         />
       ) : (
         <>
-        <div className="grid gap-4">
-          {filtered.map((m) => (
-            <article
-              key={m.id}
-              className="space-y-3 rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-bold uppercase text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
-                      {m.meetingType}
-                    </span>
-                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                      {m.title}
-                    </h3>
-                    <StatusBadge status={m.status} />
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
-                    <span className="inline-flex items-center gap-1">
-                      <Calendar className="h-3.5 w-3.5" />
-                      {m.meetingDate}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <MapPin className="h-3.5 w-3.5" />
-                      {m.location}
-                    </span>
-                    {m.attendeesCount > 0 && (
-                      <span className="inline-flex items-center gap-1">
-                        <Users className="h-3.5 w-3.5" />
-                        {m.attendeesCount} attended
+          <div className="grid gap-4">
+            {filtered.map((m) => (
+              <article
+                key={m.id}
+                className="space-y-3 overflow-hidden rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-bold uppercase text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                        {m.meetingType}
                       </span>
+                      <h3 className="break-words text-base font-bold text-slate-900 dark:text-white">
+                        {m.title}
+                      </h3>
+                      <StatusBadge status={m.status} />
+                      {renderAudienceBadge(m)}
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1">
+                        <Calendar className="h-3.5 w-3.5" />
+                        {m.meetingDate}
+                      </span>
+                      {m.location && !m.minutesOnly && (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="h-3.5 w-3.5" />
+                          {m.location}
+                        </span>
+                      )}
+                      {m.attendeesCount > 0 && (
+                        <span className="inline-flex items-center gap-1">
+                          <Users className="h-3.5 w-3.5" />
+                          {m.attendeesCount} attended
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {m.canViewResponses && (
+                      <button
+                        type="button"
+                        onClick={() => openResponses(m)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        {t("meetings.responsesBtn")}
+                        {m.responseSummary ? ` (${m.responseSummary.attending}/${m.responseSummary.seen})` : ""}
+                      </button>
+                    )}
+                    {!m.minutesOnly && (
+                      <button
+                        onClick={() => shareMeetingWhatsApp(m)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                        title="Share on WhatsApp"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        {t("common.share")}
+                      </button>
+                    )}
+                    {canManageMeetings && !m.minutesOnly && (
+                      <>
+                        <button
+                          onClick={() => openEdit(m)}
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                          title="Edit minutes & resolutions"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          onClick={() => setDeleteTarget(m)}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                          title="Delete meeting"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => shareMeetingWhatsApp(m)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
-                    title="Share on WhatsApp"
-                  >
-                    <MessageCircle className="h-3.5 w-3.5" />
-                    Share
-                  </button>
-                  {canManageMeetings && (
-                    <>
+                {m.canRsvp && !m.minutesOnly && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => handleRsvp(m, "attending")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                        m.myRsvp === "attending"
+                          ? "bg-emerald-600 text-white"
+                          : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                      }`}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {t("meetings.attending")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRsvp(m, "not_attending")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                        m.myRsvp === "not_attending"
+                          ? "bg-rose-600 text-white"
+                          : "bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300"
+                      }`}
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      {t("meetings.notAttending")}
+                    </button>
+                    {m.mySeenAt ? (
+                      <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        {t("meetings.seen")}
+                      </span>
+                    ) : (
                       <button
-                        onClick={() => openEdit(m)}
-                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                        title="Edit minutes & resolutions"
+                        type="button"
+                        onClick={() => handleMarkSeen(m)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
                       >
-                        <Pencil className="h-4 w-4" />
+                        <Eye className="h-3.5 w-3.5" />
+                        {t("meetings.markSeen")}
                       </button>
-                      <button
-                        onClick={() => setDeleteTarget(m)}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
-                        title="Delete meeting"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
+                    )}
+                  </div>
+                )}
 
-              {m.agenda && (
-                <div className="rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
-                  <p className="font-semibold text-slate-700 dark:text-slate-200">Agenda</p>
-                  <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
-                    {m.agenda}
-                  </p>
-                </div>
-              )}
+                {m.agenda && !m.minutesOnly && (
+                  <div className="rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
+                    <p className="font-semibold text-slate-700 dark:text-slate-200">Agenda</p>
+                    <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
+                      {m.agenda}
+                    </p>
+                  </div>
+                )}
 
-              {m.minutes && (
-                <div className="rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
-                  <p className="font-semibold text-slate-700 dark:text-slate-200">
-                    Minutes of Meeting (MoM)
-                  </p>
-                  <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
-                    {m.minutes}
-                  </p>
-                </div>
-              )}
+                {m.minutes && (
+                  <div className="rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
+                    <p className="font-semibold text-slate-700 dark:text-slate-200">
+                      Minutes of Meeting (MoM)
+                    </p>
+                    <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
+                      {m.minutes}
+                    </p>
+                  </div>
+                )}
 
-              {m.resolutions && (
-                <div className="rounded-xl bg-indigo-50/70 p-3 text-xs ring-1 ring-indigo-100 dark:bg-indigo-500/10 dark:ring-indigo-500/20">
-                  <p className="font-semibold text-indigo-800 dark:text-indigo-300">
-                    Passed Resolutions
-                  </p>
-                  <p className="mt-1 whitespace-pre-wrap text-indigo-900 dark:text-indigo-200">
-                    {m.resolutions}
-                  </p>
-                </div>
-              )}
-            </article>
-          ))}
-        </div>
-        <Pagination pagination={pagination} onPageChange={setPage} />
+                {m.resolutions && (
+                  <div className="rounded-xl bg-indigo-50/70 p-3 text-xs ring-1 ring-indigo-100 dark:bg-indigo-500/10 dark:ring-indigo-500/20">
+                    <p className="font-semibold text-indigo-800 dark:text-indigo-300">
+                      Passed Resolutions
+                    </p>
+                    <p className="mt-1 whitespace-pre-wrap text-indigo-900 dark:text-indigo-200">
+                      {m.resolutions}
+                    </p>
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+          <Pagination pagination={pagination} onPageChange={setPage} />
         </>
       )}
 
@@ -341,9 +584,13 @@ export default function MeetingsPage() {
               <label className={labelCls}>Type</label>
               <select
                 value={meetingType}
-                onChange={(e) =>
-                  setMeetingType(e.target.value as "agm" | "sgm" | "committee")
-                }
+                onChange={(e) => {
+                  const nextType = e.target.value as "agm" | "sgm" | "committee";
+                  setMeetingType(nextType);
+                  if (!editing) {
+                    setAudience(nextType === "committee" ? "committee" : "all");
+                  }
+                }}
                 className={inputCls}
               >
                 <option value="agm">AGM (Annual General Meeting)</option>
@@ -398,6 +645,98 @@ export default function MeetingsPage() {
             </div>
           </div>
 
+          <div className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+            <div>
+              <label className={labelCls}>{t("meetings.audience")}</label>
+              <div className="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {(
+                  [
+                    ["all", t("meetings.audienceAll")],
+                    ["committee", t("meetings.audienceCommittee")],
+                    ["selected", t("meetings.audienceSelected")],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => {
+                      setAudience(val);
+                      if (val === "selected") void ensureMemberOptions();
+                    }}
+                    className={`rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                      audience === val
+                        ? "bg-indigo-600 text-white"
+                        : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {audience === "selected" && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      value={memberSearch}
+                      onChange={(e) => setMemberSearch(e.target.value)}
+                      placeholder={t("meetings.searchMembers")}
+                      className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <span className="shrink-0 font-semibold text-indigo-600 dark:text-indigo-400">
+                    {t("meetings.selectedCount", { count: selectedUserIds.length })}
+                  </span>
+                </div>
+                <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100 dark:border-slate-700 dark:divide-slate-800">
+                  {filteredMembers.map((mem) => (
+                    <label
+                      key={mem.userId}
+                      className="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedUserIds.includes(mem.userId)}
+                          onChange={() => toggleMember(mem.userId)}
+                          className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span className="truncate font-medium text-slate-800 dark:text-slate-200">
+                          {mem.name}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">
+                        {mem.flatNo ? `${t("common.flat")} ${mem.flatNo}` : translateRole(mem.role, lang)}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {audience !== "all" && (
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg bg-slate-50 p-2.5 text-xs dark:bg-slate-800/60">
+                <input
+                  type="checkbox"
+                  checked={publishMinutesToAll}
+                  onChange={(e) => setPublishMinutesToAll(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>
+                  <span className="block font-semibold text-slate-800 dark:text-slate-200">
+                    {t("meetings.publishMinutes")}
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {t("meetings.publishMinutesHint")}
+                  </span>
+                </span>
+              </label>
+            )}
+          </div>
+
           <div>
             <label className={labelCls}>Agenda</label>
             <textarea
@@ -435,16 +774,98 @@ export default function MeetingsPage() {
               onClick={() => setShowModal(false)}
               className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
-              Cancel
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
-              className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+              disabled={saving}
+              className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               {editing ? "Update Meeting" : "Save Meeting"}
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(responsesMeeting)}
+        onClose={() => setResponsesMeeting(null)}
+        title={t("meetings.responsesTitle")}
+        subtitle={responsesMeeting?.title || ""}
+        maxWidth="max-w-lg"
+      >
+        {responsesLoading ? (
+          <p className="py-6 text-center text-xs text-slate-500">Loading...</p>
+        ) : (
+          <div className="space-y-3">
+            {responseSummary && (
+              <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                <div className="rounded-xl bg-emerald-50 p-2 dark:bg-emerald-500/15">
+                  <div className="font-bold text-emerald-700 dark:text-emerald-300">
+                    {responseSummary.attending}
+                  </div>
+                  <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                    {t("meetings.attending")}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-rose-50 p-2 dark:bg-rose-500/15">
+                  <div className="font-bold text-rose-700 dark:text-rose-300">
+                    {responseSummary.notAttending}
+                  </div>
+                  <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {t("meetings.notAttending")}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-100 p-2 dark:bg-slate-800">
+                  <div className="font-bold text-slate-800 dark:text-slate-100">
+                    {responseSummary.seen}/{responseSummary.total}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {t("meetings.seen")}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
+              {responses.length === 0 ? (
+                <p className="px-3 py-4 text-center text-xs text-slate-400">No responses yet</p>
+              ) : (
+                responses.map((r) => (
+                  <div key={r.userId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-slate-800 dark:text-slate-100">{r.name}</span>
+                      <span className="ml-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        {r.flatNo ? `${t("common.flat")} ${r.flatNo}` : translateRole(r.role, lang)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                          r.rsvpStatus === "attending"
+                            ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                            : r.rsvpStatus === "not_attending"
+                              ? "bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+                              : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                        }`}
+                      >
+                        {r.rsvpStatus === "attending"
+                          ? t("meetings.attending")
+                          : r.rsvpStatus === "not_attending"
+                            ? t("meetings.notAttending")
+                            : t("meetings.noResponse")}
+                      </span>
+                      {r.seenAt && (
+                        <span className="text-[10px] text-slate-400" title={formatDateTime(r.seenAt, lang)}>
+                          {t("meetings.seen")}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
       </Modal>
 
       <ConfirmModal
