@@ -777,16 +777,23 @@ export default function BillingPage() {
           {!isCommittee && totalPendingPaise > 0 && (society?.upiId || society?.bankDetails?.accountNo) && (() => {
             const hasUpi = Boolean(society?.upiId);
             const hasBank = Boolean(society?.bankDetails?.accountNo);
-            const sampleMonth = new Date().toLocaleDateString("en-IN", { month: "short" }).toLowerCase();
-            const sampleFlat = bills[0]?.flatNo || "202";
-            const amtFormatted = formatNumber(totalPendingPaise / 100, useLangStore.getState().lang);
+            const activeLang = useLangStore.getState().lang;
+            const firstUnpaid = bills.find((b) => b.status !== "paid" && b.status !== "rolled_over" && b.status !== "cancelled");
+            const billMonthShort = firstUnpaid?.period
+              ? new Date(`${firstUnpaid.period}-01T00:00:00Z`).toLocaleDateString("en-IN", { month: "short", timeZone: "UTC" }).toLowerCase()
+              : "jan";
+            const sampleFlat = firstUnpaid?.flatNo || bills[0]?.flatNo || "202";
+            const noteText = `${billMonthShort} ${sampleFlat}`;
+            const amtFormatted = formatNumber(totalPendingPaise / 100, activeLang);
             return (
             <div className="space-y-3 rounded-2xl bg-indigo-50 p-4 text-sm ring-1 ring-indigo-200 dark:bg-indigo-500/10 dark:ring-indigo-500/30">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="font-bold text-indigo-950 dark:text-indigo-200">
                     {!hasUpi && hasBank
-                      ? `Pay via Bank Transfer (₹${amtFormatted})`
+                      ? activeLang === "mr"
+                        ? `बँक ट्रान्सफरद्वारे भरा (₹${amtFormatted})`
+                        : `Pay via Bank Transfer (₹${amtFormatted})`
                       : t("billing.payViaUpi", { amount: amtFormatted })}
                   </p>
                   {hasUpi && (
@@ -796,7 +803,8 @@ export default function BillingPage() {
                   )}
                   {hasBank && (
                     <p className="mt-0.5 text-xs text-indigo-800 dark:text-indigo-300">
-                      Write note: <code className="rounded bg-white/80 px-1.5 py-0.5 font-mono font-semibold text-indigo-900 dark:bg-indigo-500/20 dark:text-indigo-100">{sampleMonth} {sampleFlat}</code> (example: <code className="font-mono">jan 202</code>)
+                      {activeLang === "mr" ? "पेमेंट नोटमध्ये लिहा: " : "Write note: "}
+                      <code className="rounded bg-white/80 px-1.5 py-0.5 font-mono font-semibold text-indigo-900 dark:bg-indigo-500/20 dark:text-indigo-100">{noteText}</code>
                     </p>
                   )}
                 </div>
@@ -983,25 +991,26 @@ export default function BillingPage() {
                         </div>
                       </div>
 
-                      <div className="rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-800/70">
+                      <div className="rounded-xl bg-slate-50 px-2.5 py-1.5 dark:bg-slate-800/70">
                         {(() => {
                           const { advanceApplied, directPaid } = getBillBreakdown(b);
                           const activeLang = useLangStore.getState().lang;
+                          const isMr = activeLang === "mr";
                           const parts: Array<{ label: string; cls: string }> = [];
-                          if (b.arrearsPaise > 0) parts.push({ label: `${t("billing.arrears")} +${formatCurrency(b.arrearsPaise, activeLang)}`, cls: "text-amber-700 dark:text-amber-400" });
-                          if (b.interestPaise > 0) parts.push({ label: `${t("billing.penalty")} +${formatCurrency(b.interestPaise, activeLang)}`, cls: "font-medium text-rose-600 dark:text-rose-400" });
-                          if (advanceApplied > 0) parts.push({ label: `${t("billing.advanceAdjusted")} −${formatCurrency(advanceApplied, activeLang)}`, cls: "font-medium text-indigo-600 dark:text-indigo-400" });
-                          if (directPaid > 0) parts.push({ label: `${t("billing.paidAmount")} −${formatCurrency(directPaid, activeLang)}`, cls: "font-medium text-emerald-700 dark:text-emerald-400" });
+                          if (b.arrearsPaise > 0) parts.push({ label: `${isMr ? "थक." : "Arrears"} +${formatCurrency(b.arrearsPaise, activeLang)}`, cls: "text-amber-700 dark:text-amber-400" });
+                          if (b.interestPaise > 0) parts.push({ label: `${isMr ? "दंड" : "Penalty"} +${formatCurrency(b.interestPaise, activeLang)}`, cls: "font-medium text-rose-600 dark:text-rose-400" });
+                          if (advanceApplied > 0) parts.push({ label: `${isMr ? "अॅड." : "Adv."} −${formatCurrency(advanceApplied, activeLang)}`, cls: "font-medium text-indigo-600 dark:text-indigo-400" });
+                          if (directPaid > 0) parts.push({ label: `${isMr ? "जमा" : "Paid"} −${formatCurrency(directPaid, activeLang)}`, cls: "font-medium text-emerald-700 dark:text-emerald-400" });
                           return (
                             <>
-                              <div className="text-xs font-medium tabular-nums text-slate-800 dark:text-slate-100">
-                                {t("billing.base")} {formatCurrency(b.totalPaise, activeLang)}
+                              <div className="truncate text-[11px] font-medium tabular-nums text-slate-800 dark:text-slate-100">
+                                {isMr ? "देखभाल" : "Maint."} {formatCurrency(b.totalPaise, activeLang)}
                               </div>
                               {parts.length > 0 && (
-                                <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                                <div className="mt-0.5 truncate text-[10.5px] tabular-nums text-slate-500 dark:text-slate-400">
                                   {parts.map((pt, i) => (
                                     <span key={pt.label} className={pt.cls}>
-                                      {i > 0 ? "· " : ""}{pt.label}
+                                      {i > 0 ? " · " : ""}{pt.label}
                                     </span>
                                   ))}
                                 </div>
@@ -1805,23 +1814,33 @@ export default function BillingPage() {
                 </div>
               )}
               {society.bankDetails?.accountNo && (
-                <div className="flex items-center justify-between gap-2 border-t border-indigo-200/70 pt-2 dark:border-indigo-500/30">
-                  <div className="min-w-0 truncate">
-                    {society.bankDetails.bankName ? `${society.bankDetails.bankName} · ` : ""}
-                    A/C <code className="font-mono font-semibold">{society.bankDetails.accountNo}</code>
-                    {society.bankDetails.ifsc ? ` · ${society.bankDetails.ifsc}` : ""}
+                <div className="space-y-1.5 border-t border-indigo-200/70 pt-2 dark:border-indigo-500/30">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 truncate">
+                      {society.bankDetails.bankName ? `${society.bankDetails.bankName} · ` : ""}
+                      A/C <code className="font-mono font-semibold">{society.bankDetails.accountNo}</code>
+                      {society.bankDetails.ifsc ? ` · ${society.bankDetails.ifsc}` : ""}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(society.bankDetails?.accountNo || "");
+                        toast.success(t("billing.accNoCopied"));
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2 py-1 font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100/50 dark:bg-indigo-500/20 dark:text-indigo-100 dark:ring-indigo-400/30"
+                    >
+                      <Copy className="h-3 w-3" />
+                      Copy
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(society.bankDetails?.accountNo || "");
-                      toast.success(t("billing.accNoCopied"));
-                    }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2 py-1 font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100/50 dark:bg-indigo-500/20 dark:text-indigo-100 dark:ring-indigo-400/30"
-                  >
-                    <Copy className="h-3 w-3" />
-                    Copy
-                  </button>
+                  {payTarget && (
+                    <p className="text-[11px] text-indigo-800 dark:text-indigo-300">
+                      {useLangStore.getState().lang === "mr" ? "पेमेंट नोटमध्ये लिहा: " : "Write note: "}
+                      <code className="rounded bg-white/80 px-1.5 py-0.5 font-mono font-semibold text-indigo-900 dark:bg-indigo-500/20 dark:text-indigo-100">
+                        {new Date(`${payTarget.period}-01T00:00:00Z`).toLocaleDateString("en-IN", { month: "short", timeZone: "UTC" }).toLowerCase()} {payTarget.flatNo}
+                      </code>
+                    </p>
+                  )}
                 </div>
               )}
             </div>

@@ -86,7 +86,8 @@ noticeRoutes.get("/", async (c) => {
     conditions.push(lt(notices.expiresAt, todayIst));
   }
 
-  const [rows, myInvRows, allInvRows, [memberCountRow]] = await Promise.all([
+  const now = nowIso();
+  const [rows, myInvRows, allInvRows, activeMembersRows] = await Promise.all([
     db
       .select({
         id: notices.id,
@@ -119,9 +120,16 @@ noticeRoutes.get("/", async (c) => {
       .from(noticeInvitees)
       .where(eq(noticeInvitees.societyId, auth.societyId)),
     db
-      .select({ total: count() })
+      .select({ userId: societyMembers.userId, role: societyMembers.role })
       .from(societyMembers)
-      .where(eq(societyMembers.societyId, auth.societyId)),
+      .innerJoin(users, eq(societyMembers.userId, users.id))
+      .where(
+        and(
+          eq(societyMembers.societyId, auth.societyId),
+          eq(users.status, "active"),
+          or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now)),
+        ),
+      ),
   ]);
 
   const myInvSet = new Set(myInvRows.map((i) => i.noticeId));
@@ -131,10 +139,21 @@ noticeRoutes.get("/", async (c) => {
     arr.push(r.userId);
     invIdsByNotice.set(r.noticeId, arr);
   }
+  const activeAllIds = new Set(activeMembersRows.map((m) => m.userId));
+  const activeCommIds = new Set(
+    activeMembersRows
+      .filter((m) => NOTICE_COMMITTEE_ROLES.includes(m.role as Role))
+      .map((m) => m.userId),
+  );
+  const activeOwnerIds = new Set(
+    activeMembersRows.filter((m) => m.role !== "tenant").map((m) => m.userId),
+  );
+  const activeTenantIds = new Set(
+    activeMembersRows.filter((m) => m.role === "tenant").map((m) => m.userId),
+  );
 
   const visibleRows = rows.filter((n) => canViewNotice(n, auth, myInvSet.has(n.id)));
   const paged = visibleRows.slice(offset, offset + limit);
-  const totalMembers = Number(memberCountRow?.total ?? 0);
   const pageIds = paged.map((r) => r.id);
 
   const reads =
@@ -145,22 +164,41 @@ noticeRoutes.get("/", async (c) => {
           .where(and(eq(noticeReads.societyId, auth.societyId), inArray(noticeReads.noticeId, pageIds)))
       : [];
 
-  const readCounts = new Map<string, number>();
+  const readUsersByNotice = new Map<string, Set<string>>();
   const myReads = new Set<string>();
   for (const r of reads) {
-    readCounts.set(r.noticeId, (readCounts.get(r.noticeId) ?? 0) + 1);
+    const s = readUsersByNotice.get(r.noticeId) ?? new Set<string>();
+    s.add(r.userId);
+    readUsersByNotice.set(r.noticeId, s);
     if (r.userId === auth.sub) myReads.add(r.noticeId);
   }
 
   const isMgr = isNoticeManager(auth.role);
   const mapped = paged.map((n) => {
     const isExpired = Boolean(n.expiresAt && n.expiresAt < todayIst);
+    let audienceSet: Set<string>;
+    if (n.audience === "committee") {
+      audienceSet = activeCommIds;
+    } else if (n.audience === "selected") {
+      audienceSet = new Set((invIdsByNotice.get(n.id) ?? []).filter((uid) => activeAllIds.has(uid)));
+    } else if (n.audience === "owners") {
+      audienceSet = activeOwnerIds;
+    } else if (n.audience === "tenants") {
+      audienceSet = activeTenantIds;
+    } else {
+      audienceSet = activeAllIds;
+    }
+    const readSetForNotice = readUsersByNotice.get(n.id) ?? new Set<string>();
+    let readCount = 0;
+    for (const uid of readSetForNotice) {
+      if (audienceSet.has(uid)) readCount++;
+    }
     return {
       ...n,
       pinned: n.pinned && !isExpired,
       isExpired,
-      readCount: readCounts.get(n.id) ?? 0,
-      totalMembers,
+      readCount,
+      totalMembers: audienceSet.size,
       isRead: myReads.has(n.id),
       ...(isMgr && n.audience === "selected" ? { inviteeUserIds: invIdsByNotice.get(n.id) ?? [] } : {}),
     };
@@ -219,7 +257,7 @@ noticeRoutes.get("/:id/readers", requireRole("chairman", "secretary", "treasurer
   const db = drizzle(c.env.DB);
 
   const [notice] = await db
-    .select({ id: notices.id })
+    .select({ id: notices.id, audience: notices.audience })
     .from(notices)
     .where(and(eq(notices.societyId, auth.societyId), eq(notices.id, noticeId), isNull(notices.deletedAt)))
     .limit(1);
@@ -228,29 +266,56 @@ noticeRoutes.get("/:id/readers", requireRole("chairman", "secretary", "treasurer
     return c.json({ error: "NOT_FOUND", message: "Notice not found" }, 404);
   }
 
-  const members = await db
-    .select({
-      userId: users.id,
-      name: users.name,
-      role: societyMembers.role,
-      flatNo: flats.flatNo,
-    })
-    .from(societyMembers)
-    .innerJoin(users, eq(societyMembers.userId, users.id))
-    .leftJoin(flats, eq(societyMembers.flatId, flats.id))
-    .where(and(eq(societyMembers.societyId, auth.societyId), eq(users.status, "active")));
+  const now = nowIso();
+  const [members, invRows, reads] = await Promise.all([
+    db
+      .select({
+        userId: users.id,
+        name: users.name,
+        role: societyMembers.role,
+        flatNo: flats.flatNo,
+      })
+      .from(societyMembers)
+      .innerJoin(users, eq(societyMembers.userId, users.id))
+      .leftJoin(flats, eq(societyMembers.flatId, flats.id))
+      .where(
+        and(
+          eq(societyMembers.societyId, auth.societyId),
+          eq(users.status, "active"),
+          or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now)),
+        ),
+      ),
+    notice.audience === "selected"
+      ? db
+          .select({ userId: noticeInvitees.userId })
+          .from(noticeInvitees)
+          .where(and(eq(noticeInvitees.societyId, auth.societyId), eq(noticeInvitees.noticeId, noticeId)))
+      : Promise.resolve([]),
+    db
+      .select({ userId: noticeReads.userId, readAt: noticeReads.readAt })
+      .from(noticeReads)
+      .where(and(eq(noticeReads.societyId, auth.societyId), eq(noticeReads.noticeId, noticeId))),
+  ]);
 
-  const reads = await db
-    .select({ userId: noticeReads.userId, readAt: noticeReads.readAt })
-    .from(noticeReads)
-    .where(and(eq(noticeReads.societyId, auth.societyId), eq(noticeReads.noticeId, noticeId)));
+  const selectedSet = new Set(invRows.map((i) => i.userId));
+  const seenUsers = new Set<string>();
+  const eligibleMembers = members.filter((m) => {
+    if (seenUsers.has(m.userId)) return false;
+    let ok = true;
+    if (notice.audience === "committee") ok = NOTICE_COMMITTEE_ROLES.includes(m.role as Role);
+    else if (notice.audience === "selected") ok = selectedSet.has(m.userId);
+    else if (notice.audience === "owners") ok = m.role !== "tenant";
+    else if (notice.audience === "tenants") ok = m.role === "tenant";
+    if (ok) seenUsers.add(m.userId);
+    return ok;
+  });
 
   const readMap = new Map(reads.map((r) => [r.userId, r.readAt]));
 
   const seen: Array<{ userId: string; name: string; role: string; flatNo: string | null; readAt: string }> = [];
   const unseen: Array<{ userId: string; name: string; role: string; flatNo: string | null }> = [];
 
-  for (const m of members) {
+  for (const m of eligibleMembers) {
     const readAt = readMap.get(m.userId);
     if (readAt) {
       seen.push({ ...m, readAt });
@@ -259,7 +324,7 @@ noticeRoutes.get("/:id/readers", requireRole("chairman", "secretary", "treasurer
     }
   }
 
-  return c.json({ seen, unseen });
+  return c.json({ seen, unseen, totalAudience: eligibleMembers.length });
 });
 
 noticeRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
@@ -474,8 +539,11 @@ noticeRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
     return c.json({ error: "NOT_FOUND", message: "Notice not found" }, 404);
   }
 
-  const nextAudience = body.audience ? body.audience.trim() : existing.audience;
-  if (!NOTICE_AUDIENCES.has(nextAudience)) {
+  const nextAudience = body.audience !== undefined ? body.audience.trim() : existing.audience;
+  const isLegacyPreserved =
+    (existing.audience === "owners" || existing.audience === "tenants") &&
+    nextAudience === existing.audience;
+  if (!isLegacyPreserved && !NOTICE_AUDIENCES.has(nextAudience)) {
     return c.json({ error: "BAD_REQUEST", message: "Invalid notice audience" }, 400);
   }
 

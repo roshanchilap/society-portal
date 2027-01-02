@@ -1,4 +1,4 @@
-import { forwardRef } from "react";
+import { forwardRef, useMemo } from "react";
 import { formatDate } from "../lib/format";
 
 export interface LetterSnapshot {
@@ -55,8 +55,59 @@ interface LetterheadViewProps {
   cancelReason?: string | null;
 }
 
+interface PageChunk {
+  showHeading: boolean;
+  paragraphs: string[];
+  showSignatures: boolean;
+}
+
 /**
- * Pure inline-hex A4 letterhead matching Sai Pooja CHS printed letterhead.
+ * Splits paragraphs cleanly across A4 pages so text never gets sliced mid-line,
+ * headers/watermarks repeat on every page, and the signature/seal block stays intact on the last page.
+ */
+function paginateParagraphs(paragraphs: string[], isMr: boolean): PageChunk[] {
+  const charsPerLine = isMr ? 66 : 82;
+  const lineHeightPx = 28;
+  const paraGapPx = 16;
+  const headingAndSubjectPx = 128;
+  const sigBlockPx = 225;
+  const usableBodyPx = 760; // 1123 total - ~195 header/ref - ~60 footer - ~108 padding
+
+  const estimateHeight = (text: string) => {
+    const lines = Math.max(1, Math.ceil(text.length / charsPerLine));
+    return lines * lineHeightPx + paraGapPx;
+  };
+
+  const pages: PageChunk[] = [];
+  let current: string[] = [];
+  let used = headingAndSubjectPx;
+  let isFirst = true;
+
+  for (const para of paragraphs) {
+    const h = estimateHeight(para);
+    if (current.length > 0 && used + h > usableBodyPx) {
+      pages.push({ showHeading: isFirst, paragraphs: current, showSignatures: false });
+      current = [];
+      used = 0;
+      isFirst = false;
+    }
+    current.push(para);
+    used += h;
+  }
+
+  // Keep signature + seal block together; push to next page if it won't fit cleanly
+  if (used + sigBlockPx > usableBodyPx && current.length > 0) {
+    pages.push({ showHeading: isFirst, paragraphs: current, showSignatures: false });
+    pages.push({ showHeading: false, paragraphs: [], showSignatures: true });
+  } else {
+    pages.push({ showHeading: isFirst, paragraphs: current, showSignatures: true });
+  }
+
+  return pages;
+}
+
+/**
+ * Multi-page pure inline-hex A4 letterhead matching Sai Pooja CHS printed letterhead.
  * Zero Tailwind oklch() classes inside so both browser print & html-to-image render identically.
  */
 const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
@@ -68,309 +119,349 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
     const addr = isMr ? lh.addressMr || lh.addressEn : lh.addressEn || lh.addressMr;
     const dateLabel = formatDate(snapshot.issuedAt, isMr ? "mr" : "en");
 
+    const pages = useMemo(
+      () => paginateParagraphs(snapshot.paragraphs, isMr),
+      [snapshot.paragraphs, isMr],
+    );
+
     return (
       <div
         ref={ref}
         style={{
-          position: "relative",
-          width: "794px",
-          minHeight: "1123px",
-          backgroundColor: "#ffffff",
-          color: "#111827",
-          fontFamily: '"Noto Sans Devanagari", "Inter", Arial, sans-serif',
-          padding: "30px 42px 34px 42px",
-          boxSizing: "border-box",
           display: "flex",
           flexDirection: "column",
-          overflow: "hidden",
+          gap: "20px",
+          alignItems: "center",
         }}
+        className="letter-pages-stack"
       >
-        {/* Subtle centered building watermark */}
-        {assets.watermarkDataUrl && (
-          <img
-            src={assets.watermarkDataUrl}
-            alt=""
-            style={{
-              position: "absolute",
-              top: "52%",
-              left: "50%",
-              transform: "translate(-50%, -50%)",
-              width: "440px",
-              maxWidth: "68%",
-              maxHeight: "480px",
-              objectFit: "contain",
-              opacity: 0.13,
-              pointerEvents: "none",
-              zIndex: 0,
-            }}
-          />
-        )}
-
-        {/* Cancelled diagonal stamp */}
-        {cancelled && (
+        {pages.map((page, pageIdx) => (
           <div
+            key={pageIdx}
+            className="letter-a4-page"
             style={{
-              position: "absolute",
-              top: "44%",
-              left: "50%",
-              transform: "translate(-50%, -50%) rotate(-24deg)",
-              border: "6px solid rgba(220, 38, 38, 0.5)",
-              color: "rgba(220, 38, 38, 0.5)",
-              padding: "10px 36px",
-              fontSize: "48px",
-              fontWeight: 800,
-              letterSpacing: "6px",
-              textTransform: "uppercase",
-              borderRadius: "10px",
-              pointerEvents: "none",
-              zIndex: 10,
+              position: "relative",
+              width: "794px",
+              height: "1123px",
+              backgroundColor: "#ffffff",
+              color: "#111827",
+              fontFamily: '"Noto Sans Devanagari", "Inter", Arial, sans-serif',
+              padding: "30px 42px 28px 42px",
+              boxSizing: "border-box",
+              display: "flex",
+              flexDirection: "column",
+              overflow: "hidden",
+              flexShrink: 0,
             }}
           >
-            {isMr ? "रद्द (CANCELLED)" : "CANCELLED"}
-          </div>
-        )}
+            {/* Subtle centered building watermark on every page */}
+            {assets.watermarkDataUrl && (
+              <img
+                src={assets.watermarkDataUrl}
+                alt=""
+                style={{
+                  position: "absolute",
+                  top: "52%",
+                  left: "50%",
+                  transform: "translate(-50%, -50%)",
+                  width: "430px",
+                  maxWidth: "66%",
+                  maxHeight: "460px",
+                  objectFit: "contain",
+                  opacity: 0.13,
+                  pointerEvents: "none",
+                  zIndex: 0,
+                }}
+              />
+            )}
 
-        {/* Header matching printed letterhead */}
-        <div
-          style={{
-            position: "relative",
-            zIndex: 1,
-            display: "flex",
-            alignItems: "center",
-            gap: "16px",
-            borderBottom: "1.5px solid #1f2937",
-            paddingBottom: "8px",
-          }}
-        >
-          {assets.logoDataUrl && (
-            <img
-              src={assets.logoDataUrl}
-              alt=""
-              style={{
-                width: "96px",
-                height: "88px",
-                objectFit: "contain",
-                flexShrink: 0,
-              }}
-            />
-          )}
-          <div style={{ flex: 1, textAlign: "center" }}>
-            <div
-              style={{
-                color: "#dc2626",
-                fontSize: isMr ? "28px" : "26px",
-                fontWeight: 700,
-                lineHeight: 1.25,
-                letterSpacing: isMr ? "0px" : "-0.2px",
-              }}
-            >
-              {socName}
-            </div>
-            {regNo && (
+            {/* Cancelled diagonal stamp on EVERY page */}
+            {cancelled && (
               <div
                 style={{
-                  color: "#111827",
-                  fontSize: "13px",
-                  fontWeight: 600,
-                  marginTop: "3px",
+                  position: "absolute",
+                  top: "46%",
+                  left: "50%",
+                  transform: "translate(-50%, -50%) rotate(-24deg)",
+                  border: "6px solid rgba(220, 38, 38, 0.55)",
+                  color: "rgba(220, 38, 38, 0.55)",
+                  padding: "10px 36px",
+                  fontSize: "46px",
+                  fontWeight: 800,
+                  letterSpacing: "5px",
+                  textTransform: "uppercase",
+                  borderRadius: "10px",
+                  pointerEvents: "none",
+                  zIndex: 10,
+                  whiteSpace: "nowrap",
                 }}
               >
-                {isMr ? `(रजि. ${regNo})` : `(Regd. ${regNo})`}
+                {isMr ? "रद्द (CANCELLED)" : "CANCELLED"}
               </div>
             )}
+
+            {/* Repeated Letterhead Header */}
             <div
               style={{
-                borderTop: "1px solid #374151",
-                marginTop: "6px",
-                paddingTop: "4px",
-                fontSize: "11.5px",
-                fontWeight: 600,
-                color: "#111827",
-                lineHeight: 1.35,
+                position: "relative",
+                zIndex: 1,
+                display: "flex",
+                alignItems: "center",
+                gap: "16px",
+                borderBottom: "1.5px solid #1f2937",
+                paddingBottom: "8px",
+                flexShrink: 0,
               }}
             >
-              <span>{addr}</span>
-              {lh.email && (
-                <span>
-                  {"  "}
-                  <span style={{ color: "#dc2626" }}>E-mail :</span> {lh.email}
-                </span>
-              )}
-              {lh.phone && <span> · Tel: {lh.phone}</span>}
-            </div>
-          </div>
-        </div>
-
-        {/* Ref & Date line */}
-        <div
-          style={{
-            position: "relative",
-            zIndex: 1,
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            marginTop: "18px",
-            fontSize: "13.5px",
-            fontWeight: 600,
-            color: "#111827",
-          }}
-        >
-          <div>
-            {isMr ? "संदर्भ :" : "Ref. :"}{" "}
-            <span style={{ fontWeight: 700 }}>{snapshot.referenceNo}</span>
-          </div>
-          <div>
-            {isMr ? "दिनांक :" : "Date :"}{" "}
-            <span style={{ fontWeight: 700 }}>{dateLabel}</span>
-          </div>
-        </div>
-
-        {/* Letter body */}
-        <div
-          style={{
-            position: "relative",
-            zIndex: 1,
-            marginTop: "38px",
-            flex: 1,
-          }}
-        >
-          <div style={{ textAlign: "center", marginBottom: "28px" }}>
-            <span
-              style={{
-                display: "inline-block",
-                fontSize: "17px",
-                fontWeight: 700,
-                color: "#111827",
-                borderBottom: "1.5px solid #111827",
-                paddingBottom: "3px",
-              }}
-            >
-              {snapshot.heading}
-            </span>
-          </div>
-
-          {snapshot.subject && (
-            <div style={{ fontSize: "14px", marginBottom: "22px", lineHeight: 1.6 }}>
-              <strong style={{ color: "#111827" }}>{isMr ? "विषय :" : "Subject :"}</strong>{" "}
-              {snapshot.subject}
-            </div>
-          )}
-
-          <div style={{ fontSize: "14.5px", lineHeight: 1.9, color: "#1f2937" }}>
-            {snapshot.paragraphs.map((p, idx) => (
-              <p key={idx} style={{ marginTop: 0, marginBottom: "16px", textAlign: "justify" }}>
-                {p}
-              </p>
-            ))}
-          </div>
-
-          {cancelled && cancelReason && (
-            <div
-              style={{
-                marginTop: "20px",
-                padding: "10px 14px",
-                border: "1px solid #fecaca",
-                backgroundColor: "#fef2f2",
-                color: "#991b1b",
-                borderRadius: "6px",
-                fontSize: "12.5px",
-              }}
-            >
-              <strong>{isMr ? "रद्द करण्याचे कारण:" : "Cancellation Reason:"}</strong>{" "}
-              {cancelReason}
-            </div>
-          )}
-        </div>
-
-        {/* Signatures & Seal footer */}
-        <div
-          style={{
-            position: "relative",
-            zIndex: 1,
-            marginTop: "48px",
-          }}
-        >
-          <div style={{ fontSize: "13px", fontWeight: 600, marginBottom: "16px", color: "#111827" }}>
-            {isMr ? `करिता ${socName},` : `For ${socName},`}
-          </div>
-
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "flex-end",
-              gap: "16px",
-            }}
-          >
-            {/* Secretary */}
-            <div style={{ textAlign: "center", minWidth: "180px" }}>
-              <div style={{ height: "62px", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
-                {assets.secretarySigDataUrl && (
-                  <img
-                    src={assets.secretarySigDataUrl}
-                    alt=""
-                    style={{ maxHeight: "58px", maxWidth: "150px", objectFit: "contain" }}
-                  />
-                )}
-              </div>
-              <div style={{ borderTop: "1px solid #374151", paddingTop: "5px", fontSize: "12.5px" }}>
-                <div style={{ fontWeight: 700, color: "#111827" }}>
-                  {snapshot.signatories.secretary || (isMr ? "सचिव" : "Hon. Secretary")}
-                </div>
-                <div style={{ color: "#4b5563", fontSize: "11.5px" }}>
-                  {isMr ? "मानद सचिव (Secretary)" : "Hon. Secretary"}
-                </div>
-              </div>
-            </div>
-
-            {/* Society Seal */}
-            <div style={{ textAlign: "center", width: "130px" }}>
-              {assets.sealDataUrl && (
+              {assets.logoDataUrl && (
                 <img
-                  src={assets.sealDataUrl}
+                  src={assets.logoDataUrl}
                   alt=""
-                  style={{ width: "110px", height: "110px", objectFit: "contain", margin: "0 auto", opacity: 0.9 }}
+                  style={{
+                    width: "92px",
+                    height: "84px",
+                    objectFit: "contain",
+                    flexShrink: 0,
+                  }}
                 />
               )}
-            </div>
-
-            {/* Chairman */}
-            <div style={{ textAlign: "center", minWidth: "180px" }}>
-              <div style={{ height: "62px", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
-                {assets.chairmanSigDataUrl && (
-                  <img
-                    src={assets.chairmanSigDataUrl}
-                    alt=""
-                    style={{ maxHeight: "58px", maxWidth: "150px", objectFit: "contain" }}
-                  />
+              <div style={{ flex: 1, textAlign: "center" }}>
+                <div
+                  style={{
+                    color: "#dc2626",
+                    fontSize: isMr ? "26px" : "24px",
+                    fontWeight: 700,
+                    lineHeight: 1.25,
+                    letterSpacing: isMr ? "0px" : "-0.2px",
+                  }}
+                >
+                  {socName}
+                </div>
+                {regNo && (
+                  <div
+                    style={{
+                      color: "#111827",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      marginTop: "3px",
+                    }}
+                  >
+                    {isMr ? `(रजि. ${regNo})` : `(Regd. ${regNo})`}
+                  </div>
                 )}
-              </div>
-              <div style={{ borderTop: "1px solid #374151", paddingTop: "5px", fontSize: "12.5px" }}>
-                <div style={{ fontWeight: 700, color: "#111827" }}>
-                  {snapshot.signatories.chairman || (isMr ? "अध्यक्ष" : "Chairman")}
-                </div>
-                <div style={{ color: "#4b5563", fontSize: "11.5px" }}>
-                  {isMr ? "अध्यक्ष (Chairman)" : "Chairman"}
+                <div
+                  style={{
+                    borderTop: "1px solid #374151",
+                    marginTop: "6px",
+                    paddingTop: "4px",
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    color: "#111827",
+                    lineHeight: 1.35,
+                  }}
+                >
+                  <span>{addr}</span>
+                  {lh.email && (
+                    <span>
+                      {"  "}
+                      <span style={{ color: "#dc2626" }}>E-mail :</span> {lh.email}
+                    </span>
+                  )}
+                  {lh.phone && <span> · Tel: {lh.phone}</span>}
                 </div>
               </div>
             </div>
-          </div>
 
-          <div
-            style={{
-              marginTop: "22px",
-              paddingTop: "8px",
-              borderTop: "1px solid #e5e7eb",
-              fontSize: "10px",
-              color: "#6b7280",
-              textAlign: "center",
-            }}
-          >
-            {isMr
-              ? `संस्थेच्या पोर्टलवरून डिजिटलरीत्या जारी · संदर्भ क्र.: ${snapshot.referenceNo}`
-              : `Electronically issued via Society Portal · Ref: ${snapshot.referenceNo} · Valid unless cancelled`}
+            {/* Repeated Ref & Date line */}
+            <div
+              style={{
+                position: "relative",
+                zIndex: 1,
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginTop: "16px",
+                fontSize: "13px",
+                fontWeight: 600,
+                color: "#111827",
+                flexShrink: 0,
+              }}
+            >
+              <div>
+                {isMr ? "संदर्भ :" : "Ref. :"}{" "}
+                <span style={{ fontWeight: 700 }}>{snapshot.referenceNo}</span>
+              </div>
+              <div>
+                {isMr ? "दिनांक :" : "Date :"}{" "}
+                <span style={{ fontWeight: 700 }}>{dateLabel}</span>
+              </div>
+            </div>
+
+            {/* Body content for this page */}
+            <div
+              style={{
+                position: "relative",
+                zIndex: 1,
+                marginTop: page.showHeading ? "34px" : "26px",
+                flex: 1,
+              }}
+            >
+              {page.showHeading && (
+                <>
+                  <div style={{ textAlign: "center", marginBottom: "24px" }}>
+                    <span
+                      style={{
+                        display: "inline-block",
+                        fontSize: "16.5px",
+                        fontWeight: 700,
+                        color: "#111827",
+                        borderBottom: "1.5px solid #111827",
+                        paddingBottom: "3px",
+                      }}
+                    >
+                      {snapshot.heading}
+                    </span>
+                  </div>
+                  {snapshot.subject && (
+                    <div style={{ fontSize: "14px", marginBottom: "20px", lineHeight: 1.6 }}>
+                      <strong style={{ color: "#111827" }}>
+                        {isMr ? "विषय :" : "Subject :"}
+                      </strong>{" "}
+                      {snapshot.subject}
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div style={{ fontSize: "14px", lineHeight: 1.9, color: "#1f2937" }}>
+                {page.paragraphs.map((p, idx) => (
+                  <p key={idx} style={{ marginTop: 0, marginBottom: "15px", textAlign: "justify" }}>
+                    {p}
+                  </p>
+                ))}
+              </div>
+
+              {page.showSignatures && cancelled && cancelReason && (
+                <div
+                  style={{
+                    marginTop: "18px",
+                    padding: "10px 14px",
+                    border: "1px solid #fecaca",
+                    backgroundColor: "#fef2f2",
+                    color: "#991b1b",
+                    borderRadius: "6px",
+                    fontSize: "12.5px",
+                  }}
+                >
+                  <strong>{isMr ? "रद्द करण्याचे कारण:" : "Cancellation Reason:"}</strong>{" "}
+                  {cancelReason}
+                </div>
+              )}
+            </div>
+
+            {/* Keep Signature & Seal block together on the last page */}
+            {page.showSignatures && (
+              <div
+                style={{
+                  position: "relative",
+                  zIndex: 1,
+                  marginTop: "24px",
+                  flexShrink: 0,
+                  breakInside: "avoid",
+                }}
+              >
+                <div style={{ fontSize: "13px", fontWeight: 600, marginBottom: "14px", color: "#111827" }}>
+                  {isMr ? `करिता ${socName},` : `For ${socName},`}
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-end",
+                    gap: "16px",
+                  }}
+                >
+                  <div style={{ textAlign: "center", width: "185px" }}>
+                    <div style={{ height: "62px", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
+                      {assets.secretarySigDataUrl && (
+                        <img
+                          src={assets.secretarySigDataUrl}
+                          alt=""
+                          style={{ maxHeight: "58px", maxWidth: "155px", objectFit: "contain" }}
+                        />
+                      )}
+                    </div>
+                    <div style={{ borderTop: "1px solid #374151", paddingTop: "5px", fontSize: "12px" }}>
+                      <div style={{ fontWeight: 700, color: "#111827" }}>
+                        {snapshot.signatories.secretary || (isMr ? "सचिव" : "Hon. Secretary")}
+                      </div>
+                      <div style={{ color: "#4b5563", fontSize: "11px" }}>
+                        {isMr ? "मानद सचिव (Secretary)" : "Hon. Secretary"}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ textAlign: "center", width: "125px" }}>
+                    {assets.sealDataUrl && (
+                      <img
+                        src={assets.sealDataUrl}
+                        alt=""
+                        style={{ width: "106px", height: "106px", objectFit: "contain", margin: "0 auto", opacity: 0.92 }}
+                      />
+                    )}
+                  </div>
+
+                  <div style={{ textAlign: "center", width: "185px" }}>
+                    <div style={{ height: "62px", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
+                      {assets.chairmanSigDataUrl && (
+                        <img
+                          src={assets.chairmanSigDataUrl}
+                          alt=""
+                          style={{ maxHeight: "58px", maxWidth: "155px", objectFit: "contain" }}
+                        />
+                      )}
+                    </div>
+                    <div style={{ borderTop: "1px solid #374151", paddingTop: "5px", fontSize: "12px" }}>
+                      <div style={{ fontWeight: 700, color: "#111827" }}>
+                        {snapshot.signatories.chairman || (isMr ? "अध्यक्ष" : "Chairman")}
+                      </div>
+                      <div style={{ color: "#4b5563", fontSize: "11px" }}>
+                        {isMr ? "अध्यक्ष (Chairman)" : "Chairman"}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Page Footer with Page X of Y */}
+            <div
+              style={{
+                position: "relative",
+                zIndex: 1,
+                marginTop: "16px",
+                paddingTop: "8px",
+                borderTop: "1px solid #e5e7eb",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                fontSize: "10px",
+                color: "#6b7280",
+                flexShrink: 0,
+              }}
+            >
+              <span>
+                {isMr
+                  ? `संस्थेच्या पोर्टलवरून डिजिटलरीत्या जारी · संदर्भ क्र.: ${snapshot.referenceNo}`
+                  : `Electronically issued via Society Portal · Ref: ${snapshot.referenceNo}`}
+              </span>
+              <span style={{ fontWeight: 600 }}>
+                {isMr ? `पृष्ठ ${pageIdx + 1} / ${pages.length}` : `Page ${pageIdx + 1} of ${pages.length}`}
+              </span>
+            </div>
           </div>
-        </div>
+        ))}
       </div>
     );
   },

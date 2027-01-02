@@ -6,6 +6,7 @@ import {
   bills,
   complaints,
   flats,
+  noticeInvitees,
   noticeReads,
   notices,
   ownershipHistory,
@@ -115,6 +116,12 @@ directoryRoutes.patch("/society", requireRole("chairman"), async (c) => {
         accountNo: (body.bankDetails.accountNo || "").trim(),
         ifsc: (body.bankDetails.ifsc || "").trim().toUpperCase(),
       };
+      if (Boolean(nextBd.accountNo) !== Boolean(nextBd.ifsc)) {
+        return c.json(
+          { error: "BAD_REQUEST", message: "Please provide both Account Number and IFSC code together (or leave both empty)." },
+          400,
+        );
+      }
       if (nextBd.accountNo && !/^\d{9,18}$/.test(nextBd.accountNo)) {
         return c.json(
           { error: "BAD_REQUEST", message: "Bank account number must be 9 to 18 digits." },
@@ -1256,21 +1263,40 @@ directoryRoutes.get("/notifications", async (c) => {
   const db = drizzle(c.env.DB);
   const isCommittee = COMMITTEE_ROLES.includes(auth.role);
 
-  const allNotices = await db
-    .select({
-      id: notices.id,
-      title: notices.title,
-      category: notices.category,
-      expiresAt: notices.expiresAt,
-      publishedAt: notices.publishedAt,
-    })
-    .from(notices)
-    .where(and(eq(notices.societyId, auth.societyId), isNull(notices.deletedAt)))
-    .orderBy(desc(notices.publishedAt))
-    .limit(15);
+  const [allNotices, myNoticeInvRows] = await Promise.all([
+    db
+      .select({
+        id: notices.id,
+        title: notices.title,
+        category: notices.category,
+        audience: notices.audience,
+        publishedBy: notices.publishedBy,
+        expiresAt: notices.expiresAt,
+        publishedAt: notices.publishedAt,
+      })
+      .from(notices)
+      .where(and(eq(notices.societyId, auth.societyId), isNull(notices.deletedAt)))
+      .orderBy(desc(notices.publishedAt))
+      .limit(40),
+    db
+      .select({ noticeId: noticeInvitees.noticeId })
+      .from(noticeInvitees)
+      .where(and(eq(noticeInvitees.societyId, auth.societyId), eq(noticeInvitees.userId, auth.sub))),
+  ]);
 
+  const myNoticeInvSet = new Set(myNoticeInvRows.map((i) => i.noticeId));
+  const NOTICE_COMMITTEE_ROLES: readonly string[] = ["chairman", "treasurer", "secretary", "committee"];
   const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
-  const activeNotices = allNotices.filter((n) => !n.expiresAt || n.expiresAt >= todayIst);
+  const activeNotices = allNotices
+    .filter((n) => {
+      if (n.expiresAt && n.expiresAt < todayIst) return false;
+      if (n.audience === "all") return true;
+      if (n.audience === "committee") return NOTICE_COMMITTEE_ROLES.includes(auth.role);
+      if (n.audience === "owners") return auth.role !== "tenant";
+      if (n.audience === "tenants") return auth.role === "tenant" || auth.role === "chairman" || auth.role === "secretary";
+      return myNoticeInvSet.has(n.id) || n.publishedBy === auth.sub || auth.role === "chairman" || auth.role === "secretary";
+    })
+    .slice(0, 15);
 
   const readRows = await db
     .select({ noticeId: noticeReads.noticeId })

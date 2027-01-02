@@ -1,6 +1,6 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, or } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { pushSubscriptions, societyMembers } from "../db/schema";
+import { pushSubscriptions, societyMembers, users } from "../db/schema";
 import { COMMITTEE_ROLES, type Env } from "../types";
 
 export interface PushPayload {
@@ -240,6 +240,24 @@ export async function sendPushToUsers(
   }
 
   const db = drizzle(env.DB);
+  const now = new Date().toISOString();
+  const activeMembers = await db
+    .select({ userId: societyMembers.userId })
+    .from(societyMembers)
+    .innerJoin(users, eq(societyMembers.userId, users.id))
+    .where(
+      and(
+        eq(societyMembers.societyId, societyId),
+        inArray(societyMembers.userId, [...new Set(userIds)]),
+        eq(users.status, "active"),
+        or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now)),
+      ),
+    );
+  const allowedIds = Array.from(new Set(activeMembers.map((m) => m.userId)));
+  if (allowedIds.length === 0) {
+    return { sent: 0, removed: 0 };
+  }
+
   const subs = await db
     .select({
       id: pushSubscriptions.id,
@@ -251,7 +269,7 @@ export async function sendPushToUsers(
     .where(
       and(
         eq(pushSubscriptions.societyId, societyId),
-        inArray(pushSubscriptions.userId, [...new Set(userIds)]),
+        inArray(pushSubscriptions.userId, allowedIds),
       ),
     );
 
@@ -288,38 +306,22 @@ export async function sendPushToSociety(
   }
 
   const db = drizzle(env.DB);
-  const subs = await db
-    .select({
-      id: pushSubscriptions.id,
-      userId: pushSubscriptions.userId,
-      endpoint: pushSubscriptions.endpoint,
-      p256dh: pushSubscriptions.p256dh,
-      auth: pushSubscriptions.auth,
-    })
-    .from(pushSubscriptions)
-    .where(eq(pushSubscriptions.societyId, societyId));
-
-  const targets = excludeUserId ? subs.filter((s) => s.userId !== excludeUserId) : subs;
-  let sent = 0;
-  const goneIds: string[] = [];
-
-  await Promise.all(
-    targets.map(async (sub) => {
-      try {
-        const res = await sendSinglePush(env, sub, payload);
-        if (res.ok) sent++;
-        else if (res.gone) goneIds.push(sub.id);
-      } catch {
-        // Ignore transient network errors
-      }
-    }),
+  const now = new Date().toISOString();
+  const activeMembers = await db
+    .select({ userId: societyMembers.userId })
+    .from(societyMembers)
+    .innerJoin(users, eq(societyMembers.userId, users.id))
+    .where(
+      and(
+        eq(societyMembers.societyId, societyId),
+        eq(users.status, "active"),
+        or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now)),
+      ),
+    );
+  const userIds = Array.from(new Set(activeMembers.map((m) => m.userId))).filter(
+    (id) => id !== excludeUserId,
   );
-
-  if (goneIds.length > 0) {
-    await db.delete(pushSubscriptions).where(inArray(pushSubscriptions.id, goneIds));
-  }
-
-  return { sent, removed: goneIds.length };
+  return sendPushToUsers(env, societyId, userIds, payload);
 }
 
 export async function sendPushToCommittee(
@@ -333,19 +335,23 @@ export async function sendPushToCommittee(
   }
 
   const db = drizzle(env.DB);
+  const now = new Date().toISOString();
   const committeeMembers = await db
     .select({ userId: societyMembers.userId })
     .from(societyMembers)
+    .innerJoin(users, eq(societyMembers.userId, users.id))
     .where(
       and(
         eq(societyMembers.societyId, societyId),
         inArray(societyMembers.role, [...COMMITTEE_ROLES]),
+        eq(users.status, "active"),
+        or(isNull(societyMembers.validTo), gte(societyMembers.validTo, now)),
       ),
     );
 
-  const userIds = committeeMembers
-    .map((m) => m.userId)
-    .filter((id) => id !== excludeUserId);
+  const userIds = Array.from(new Set(committeeMembers.map((m) => m.userId))).filter(
+    (id) => id !== excludeUserId,
+  );
 
   return sendPushToUsers(env, societyId, userIds, payload);
 }

@@ -548,10 +548,13 @@ export default function MeetingsPage() {
                     {m.canViewResponses && m.responseSummary && (
                       <span
                         className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                        title={`${m.responseSummary.attending} attending · ${m.responseSummary.seen} seen`}
+                        title={`${m.responseSummary.attending} attending · ${m.responseSummary.seen}/${(m.responseSummary as { total?: number }).total ?? m.inviteeCount ?? m.responseSummary.seen} seen`}
                       >
                         <Eye className="h-3 w-3" />
                         {m.responseSummary.seen}
+                        {(m.responseSummary as { total?: number }).total || m.inviteeCount
+                          ? `/${(m.responseSummary as { total?: number }).total ?? m.inviteeCount}`
+                          : ""}
                         {m.responseSummary.attending > 0 && (
                           <span className="text-emerald-600 dark:text-emerald-400">
                             · ✓{m.responseSummary.attending}

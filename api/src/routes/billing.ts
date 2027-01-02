@@ -935,14 +935,29 @@ billingRoutes.post("/payments", async (c) => {
     if (!rawKey.startsWith(`societies/${auth.societyId}/payments/`) || rawKey.includes("..")) {
       return c.json({ error: "BAD_REQUEST", message: "Invalid payment proof key" }, 400);
     }
-    if (c.env.BUCKET) {
-      const head = await c.env.BUCKET.head(rawKey);
-      if (!head) {
-        return c.json({ error: "BAD_REQUEST", message: "Uploaded payment screenshot not found. Please re-upload." }, 400);
-      }
-      if (!isCommittee && head.customMetadata?.flatId && head.customMetadata.flatId !== targetFlatId) {
-        return c.json({ error: "FORBIDDEN", message: "Payment screenshot belongs to another flat." }, 403);
-      }
+    if (!c.env.BUCKET) {
+      return c.json(
+        { error: "CONFIG_ERROR", message: "Payment proof verification is unavailable right now. Please try again later." },
+        503,
+      );
+    }
+    const head = await c.env.BUCKET.head(rawKey);
+    if (!head) {
+      return c.json({ error: "BAD_REQUEST", message: "Uploaded payment screenshot not found. Please re-upload." }, 400);
+    }
+    const meta = head.customMetadata || {};
+    if (!meta.societyId || meta.societyId !== auth.societyId) {
+      return c.json(
+        { error: "FORBIDDEN", message: "Payment screenshot ownership could not be verified. Please re-upload." },
+        403,
+      );
+    }
+    const uploaderIsCommittee = COMMITTEE_ROLES.includes((meta.uploaderRole || "") as typeof COMMITTEE_ROLES[number]);
+    if (!isCommittee && (!meta.flatId || meta.flatId !== targetFlatId)) {
+      return c.json({ error: "FORBIDDEN", message: "Payment screenshot belongs to another flat." }, 403);
+    }
+    if (isCommittee && !uploaderIsCommittee && meta.flatId && meta.flatId !== targetFlatId) {
+      return c.json({ error: "FORBIDDEN", message: "Payment screenshot belongs to another flat." }, 403);
     }
     const [reused] = await db
       .select({ id: payments.id })

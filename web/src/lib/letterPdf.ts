@@ -33,59 +33,55 @@ export async function uploadRawAsset(file: File, folder: "letterhead" | "seal" |
   return data.key;
 }
 
-export async function generateLetterPdfBlob(element: HTMLElement): Promise<Blob> {
+export async function generateLetterPdfBlob(container: HTMLElement): Promise<{ blob: Blob; pageCount: number }> {
   if (document.fonts?.ready) {
     await document.fonts.ready;
   }
-  const [{ toCanvas }, { jsPDF }] = await Promise.all([
+  const [{ toJpeg }, { jsPDF }] = await Promise.all([
     import("html-to-image"),
     import("jspdf"),
   ]);
-  const canvas = await toCanvas(element, {
-    pixelRatio: 2,
-    backgroundColor: "#ffffff",
-    cacheBust: true,
-  });
+
+  const pageNodes = Array.from(container.querySelectorAll<HTMLElement>(".letter-a4-page"));
+  const targets = pageNodes.length > 0 ? pageNodes : [container];
 
   const pdf = new jsPDF({
     orientation: "portrait",
     unit: "mm",
     format: "a4",
   });
-  const pageWidthMm = 210;
-  const pageHeightMm = 297;
-  // Scale to full A4 width; slice vertically across pages if content exceeds 1 A4 page (never shrink!)
-  const pageHeightPx = Math.round((canvas.width * pageHeightMm) / pageWidthMm);
-  const totalPages = Math.max(1, Math.ceil(canvas.height / pageHeightPx));
 
-  for (let p = 0; p < totalPages; p++) {
-    const srcY = p * pageHeightPx;
-    const sliceH = Math.min(pageHeightPx, canvas.height - srcY);
-    const pageCanvas = document.createElement("canvas");
-    pageCanvas.width = canvas.width;
-    pageCanvas.height = pageHeightPx;
-    const ctx = pageCanvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas context unavailable");
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
-    ctx.drawImage(canvas, 0, srcY, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
-    const pageDataUrl = pageCanvas.toDataURL("image/jpeg", 0.92);
-    if (p > 0) pdf.addPage();
-    pdf.addImage(pageDataUrl, "JPEG", 0, 0, pageWidthMm, pageHeightMm);
+  for (let i = 0; i < targets.length; i++) {
+    const dataUrl = await toJpeg(targets[i], {
+      quality: 0.93,
+      pixelRatio: 2,
+      backgroundColor: "#ffffff",
+      cacheBust: true,
+    });
+    if (i > 0) pdf.addPage();
+    pdf.addImage(dataUrl, "JPEG", 0, 0, 210, 297);
   }
-  return pdf.output("blob");
+  return { blob: pdf.output("blob"), pageCount: targets.length };
 }
 
 export async function uploadLetterPdf(
   docId: string,
   blob: Blob,
   refNo: string,
-  opts?: { regenerate?: boolean; reason?: string },
-): Promise<{ pdfKey: string; pdfVersion?: number }> {
+  opts?: {
+    regenerate?: boolean;
+    reason?: string;
+    snapshotSha256?: string | null;
+    pageCount?: number;
+  },
+): Promise<{ pdfKey: string; pdfVersion?: number; status?: string; referenceNo?: string }> {
   const token = localStorage.getItem("token");
   const safeName = `${refNo.replace(/[^A-Za-z0-9_-]/g, "-")}.pdf`;
   const form = new FormData();
   form.append("file", new File([blob], safeName, { type: "application/pdf" }));
+  form.append("referenceNo", refNo);
+  if (opts?.snapshotSha256) form.append("snapshotSha256", opts.snapshotSha256);
+  if (opts?.pageCount) form.append("pageCount", String(opts.pageCount));
   if (opts?.regenerate) {
     form.append("regenerate", "1");
     if (opts.reason) form.append("reason", opts.reason);
@@ -98,12 +94,19 @@ export async function uploadLetterPdf(
   const data = (await res.json().catch(() => ({}))) as {
     pdfKey?: string;
     pdfVersion?: number;
+    status?: string;
+    referenceNo?: string;
     message?: string;
   };
   if (!res.ok || !data.pdfKey) {
     throw new Error(data.message || `PDF upload failed (${res.status})`);
   }
-  return { pdfKey: data.pdfKey, pdfVersion: data.pdfVersion };
+  return {
+    pdfKey: data.pdfKey,
+    pdfVersion: data.pdfVersion,
+    status: data.status,
+    referenceNo: data.referenceNo,
+  };
 }
 
 export async function downloadLetterPdf(docId: string, refNo?: string | null): Promise<void> {

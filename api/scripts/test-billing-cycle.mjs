@@ -73,7 +73,35 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
     sqlite.exec(readFileSync(join(drizzleDir, f), "utf8"));
   }
 
-  const env = { DB: createD1Shim(sqlite), JWT_SECRET: "test-secret-key-32-chars-minimum" };
+  const r2Store = new Map();
+  const BUCKET = {
+    async put(key, val, opts) {
+      r2Store.set(key, { body: val, customMetadata: opts?.customMetadata || {}, httpMetadata: opts?.httpMetadata || {} });
+    },
+    async get(key) {
+      const entry = r2Store.get(key);
+      if (!entry) return null;
+      return {
+        body: entry.body,
+        customMetadata: entry.customMetadata,
+        writeHttpMetadata(h) {
+          if (entry.httpMetadata?.contentType) h.set("Content-Type", entry.httpMetadata.contentType);
+        },
+      };
+    },
+    async head(key) {
+      const entry = r2Store.get(key);
+      if (!entry) return null;
+      return { customMetadata: entry.customMetadata };
+    },
+  };
+  // Pre-seed proof object for proofKey tests
+  r2Store.set("societies/soc5/payments/proof-123.jpg", {
+    body: new Uint8Array([0xff, 0xd8, 0xff]),
+    customMetadata: { societyId: "soc5", userId: "u5-treas", uploaderRole: "treasurer", flatId: "" },
+    httpMetadata: { contentType: "image/jpeg" },
+  });
+  const env = { DB: createD1Shim(sqlite), BUCKET, JWT_SECRET: "test-secret-key-32-chars-minimum" };
   const req = async (path, method, token, body) => {
     const res = await app.request(
       path,
@@ -1870,6 +1898,58 @@ test("Partial payment, overpayment, penalty, month close & regression acceptance
   const arrPenCase = calcBreakdown({ totalPaise: 180000, arrearsPaise: 80000, interestPaise: 10000, advanceAppliedPaise: 0, paidPaise: 100000 });
   assert.equal(arrPenCase.directPaid, 100000);
   assert.equal(arrPenCase.due, 170000);
+
+  // Fail-closed: proof submission rejected (503) if R2 bucket unavailable
+  const savedBucket = env.BUCKET;
+  delete env.BUCKET;
+  assert.equal(
+    (
+      await req("/api/billing/payments", "POST", treas5, {
+        flatId: "p104",
+        amountPaise: 50000,
+        method: "upi",
+        proofKey: "societies/soc5/payments/proof-123.jpg",
+      })
+    ).status,
+    503,
+  );
+  env.BUCKET = savedBucket;
+
+  // Missing ownership metadata rejected (403)
+  r2Store.set("societies/soc5/payments/no-meta.jpg", {
+    body: new Uint8Array([0xff, 0xd8, 0xff]),
+    customMetadata: {},
+    httpMetadata: { contentType: "image/jpeg" },
+  });
+  assert.equal(
+    (
+      await req("/api/billing/payments", "POST", treas5, {
+        flatId: "p104",
+        amountPaise: 50000,
+        method: "upi",
+        proofKey: "societies/soc5/payments/no-meta.jpg",
+      })
+    ).status,
+    403,
+  );
+
+  // Partial bank details rejected (400)
+  assert.equal(
+    (
+      await req("/api/directory/society", "PATCH", chair5, {
+        bankDetails: { accountNo: "123456789012", ifsc: "" },
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await req("/api/directory/society", "PATCH", chair5, {
+        bankDetails: { accountNo: "", ifsc: "SBIN0001234" },
+      })
+    ).status,
+    400,
+  );
 
   // Bank details IFSC & account number validation
   assert.equal(

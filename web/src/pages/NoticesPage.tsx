@@ -60,7 +60,7 @@ export default function NoticesPage() {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [category, setCategory] = useState("general");
-  const [audience, setAudience] = useState<"all" | "committee" | "selected">("all");
+  const [audience, setAudience] = useState<"all" | "committee" | "selected" | "owners" | "tenants">("all");
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [memberOptions, setMemberOptions] = useState<MemberOption[]>([]);
   const [memberSearch, setMemberSearch] = useState("");
@@ -141,7 +141,13 @@ export default function NoticesPage() {
     setTitle(n.title);
     setBody(n.body);
     setCategory(n.category);
-    const nextAud = n.audience === "committee" || n.audience === "selected" ? n.audience : "all";
+    const nextAud =
+      n.audience === "committee" ||
+      n.audience === "selected" ||
+      n.audience === "owners" ||
+      n.audience === "tenants"
+        ? n.audience
+        : "all";
     setAudience(nextAud);
     setSelectedUserIds(n.inviteeUserIds ?? []);
     setMemberSearch("");
@@ -298,6 +304,11 @@ export default function NoticesPage() {
           </div>
           <div className="space-y-2 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
             <label className={labelCls}>Audience</label>
+            {(audience === "owners" || audience === "tenants") && (
+              <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
+                Legacy audience preserved: <strong>{audience}</strong>. Leave as-is unless you explicitly want to change who can see this notice.
+              </p>
+            )}
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               {(
                 [

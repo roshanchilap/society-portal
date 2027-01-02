@@ -46,5 +46,33 @@
   }
   body {
     background: white !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  .letter-preview-overlay {
+    position: static !important;
+    overflow: visible !important;
+    background: white !important;
+    padding: 0 !important;
+  }
+  .letter-preview-scaler {
+    transform: none !important;
+    width: auto !important;
+    height: auto !important;
+    margin: 0 !important;
+  }
+  .letter-pages-stack {
+    gap: 0 !important;
+  }
+  .letter-a4-page {
+    width: 210mm !important;
+    height: 297mm !important;
+    box-shadow: none !important;
+    page-break-after: always;
+    break-after: page;
+  }
+  .letter-a4-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
   }
 }

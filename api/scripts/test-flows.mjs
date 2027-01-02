@@ -907,7 +907,10 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
     email: "saipoojasoc@gmail.com",
     refPrefix: "SPCHS",
     sealKey: `societies/${ownerALogin.data.society.id}/seal/fake-seal.png`,
-    signatures: { chairman: `societies/${ownerALogin.data.society.id}/signatures/chair.png` },
+    signatures: {
+      chairman: `societies/${ownerALogin.data.society.id}/signatures/chair.png`,
+      secretary: `societies/${ownerALogin.data.society.id}/signatures/sec.png`,
+    },
   });
   assert.equal(lhSave.status, 200);
   assert.equal(lhSave.data.letterhead.refPrefix, "SPCHS");
@@ -1006,7 +1009,10 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   });
   assert.equal(nocApprove.status, 200);
   const yearNow = new Date().getUTCFullYear();
-  assert.equal(nocApprove.data.request.referenceNo, `SPCHS/${yearNow}/001`);
+  // Two-step safe issue: reservedRefNo set, referenceNo stays null until PDF uploaded
+  assert.equal(nocApprove.data.request.status, "approved");
+  assert.equal(nocApprove.data.request.referenceNo, null);
+  assert.equal(nocApprove.data.request.reservedRefNo, `SPCHS/${yearNow}/001`);
 
   // Owner reading issued letter snapshot must NOT see sealKey/signatures
   const ownerDocView = await req(`/api/documents/${nocLoanReq.data.request.id}`, "GET", ownerADocTok);
@@ -1029,7 +1035,7 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
 
   const tenantApprove = await req(`/api/documents/${tenantDoc.data.request.id}/approve`, "POST", chairToken, {});
   assert.equal(tenantApprove.status, 200);
-  assert.equal(tenantApprove.data.request.referenceNo, `SPCHS/${yearNow}/002`);
+  assert.equal(tenantApprove.data.request.reservedRefNo, `SPCHS/${yearNow}/002`);
   const tSnap = JSON.parse(tenantApprove.data.request.letterSnapshotJson);
   assert.equal(tSnap.language, "mr");
   assert.ok(tSnap.heading.includes("निवासी"));
@@ -1140,8 +1146,30 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.equal((await req(`/api/notices/${commNoticeId}`, "GET", ownerADocTok)).status, 404);
   assert.equal((await req(`/api/notices/${commNoticeId}`, "GET", docTenantTok)).status, 404);
 
-  // 11. Issued PDF immutable lock, versioned regenerate, and cancelled PDF blocked for members
-  const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a]);
+  // Notifications bell privacy: committee-only notice absent from non-committee inbox & unread count
+  const ownerNotifs = await req("/api/directory/notifications", "GET", ownerADocTok);
+  assert.equal(ownerNotifs.status, 200);
+  assert.ok(!ownerNotifs.data.items.some((i) => i.refId === commNoticeId));
+  const chairNotifs = await req("/api/directory/notifications", "GET", chairToken);
+  assert.ok(chairNotifs.data.items.some((i) => i.refId === commNoticeId));
+
+  // Notice readers denominator equals audience size (committee count, NOT all society members)
+  const commReaders = await req(`/api/notices/${commNoticeId}/readers`, "GET", chairToken);
+  assert.equal(commReaders.status, 200);
+  const commNoticeRow = chairNotices.data.notices.find((n) => n.id === commNoticeId);
+  assert.equal(commNoticeRow.totalMembers, commReaders.data.totalAudience);
+  assert.ok(commReaders.data.totalAudience < allMtgResp.data.summary.total + 1);
+
+  // Reopen clears publishMinutesToAll flag
+  assert.equal(
+    (await req(`/api/meetings/${commMtgId}/reopen`, "POST", chairToken, { reason: "Edit minutes" })).status,
+    200,
+  );
+  const reopenedComm = await req(`/api/meetings/${commMtgId}`, "GET", chairToken);
+  assert.equal(reopenedComm.data.meeting.publishMinutesToAll, false);
+
+  // 11. Issued PDF immutable lock, atomic concurrency, versioned regenerate & cancelled PDF blocked for ALL roles
+  const pdfBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj<< /Type /Page >>endobj\n%%EOF\n");
   const makePdfForm = (extra = {}) => {
     const f = new FormData();
     f.append("file", new File([pdfBytes], "letter.pdf", { type: "application/pdf" }));
@@ -1151,10 +1179,16 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   const uploadForm = (path, token, form) =>
     app.request(path, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form }, env);
 
-  const up1 = await uploadForm(`/api/documents/${tenantDoc.data.request.id}/upload-pdf`, chairToken, makePdfForm());
-  assert.equal(up1.status, 200);
-  const up1Json = await up1.json();
+  // Concurrent first-upload: one 200, one 409
+  const [race1, race2] = await Promise.all([
+    uploadForm(`/api/documents/${tenantDoc.data.request.id}/upload-pdf`, chairToken, makePdfForm()),
+    uploadForm(`/api/documents/${tenantDoc.data.request.id}/upload-pdf`, chairToken, makePdfForm()),
+  ]);
+  const raceStatuses = [race1.status, race2.status].sort();
+  assert.deepEqual(raceStatuses, [200, 409]);
+  const up1Json = await (race1.status === 200 ? race1 : race2).json();
   assert.equal(up1Json.pdfVersion, 1);
+  assert.equal(up1Json.status, "issued");
 
   // Overwrite without regenerate -> 409
   const upDup = await uploadForm(`/api/documents/${tenantDoc.data.request.id}/upload-pdf`, chairToken, makePdfForm());
@@ -1180,7 +1214,7 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.ok(r2Store.has(up1Json.pdfKey));
   assert.ok(r2Store.has(up2Json.pdfKey));
 
-  // Member can download active issued PDF (200), blocked after cancel (403)
+  // Member can download active issued PDF (200), blocked after cancel for BOTH member AND committee (403)
   assert.equal(
     (await req(`/api/documents/${tenantDoc.data.request.id}/download`, "GET", docTenantTok)).status,
     200,
@@ -1193,4 +1227,32 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
     (await req(`/api/documents/${tenantDoc.data.request.id}/download`, "GET", docTenantTok)).status,
     403,
   );
+  assert.equal(
+    (await req(`/api/documents/${tenantDoc.data.request.id}/download`, "GET", chairToken)).status,
+    403,
+  );
+
+  // Approval blocked when seal/signature missing (409 LETTERHEAD_INCOMPLETE)
+  sqlite
+    .prepare(
+      `UPDATE societies SET settings_json = json_remove(settings_json, '$.letterhead.sealKey') WHERE id = ?`,
+    )
+    .run(socId);
+  const missingSealReq = await req("/api/documents", "POST", ownerADocTok, {
+    docType: "residence_proof",
+    reason: "Missing seal check",
+  });
+  assert.equal(missingSealReq.status, 201);
+  const missingSealApprove = await req(
+    `/api/documents/${missingSealReq.data.request.id}/approve`,
+    "POST",
+    chairToken,
+    {},
+  );
+  assert.equal(missingSealApprove.status, 409);
+  assert.equal(missingSealApprove.data.error, "LETTERHEAD_INCOMPLETE");
+  // Verify ref number was NOT burned
+  const checkUnburned = await req(`/api/documents/${missingSealReq.data.request.id}`, "GET", chairToken);
+  assert.equal(checkUnburned.data.request.reservedRefNo, null);
+  assert.equal(checkUnburned.data.request.referenceNo, null);
 });

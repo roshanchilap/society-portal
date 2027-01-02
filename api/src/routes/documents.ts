@@ -8,6 +8,7 @@ import {
   documentRequests,
   flats,
   letterSequences,
+  ownershipHistory,
   societies,
   societyMembers,
   users,
@@ -33,6 +34,15 @@ export const documentRoutes = new Hono<{ Bindings: Env; Variables: AppVariables 
 
 documentRoutes.use("*", requireAuth);
 
+async function sha256HexString(input: string): Promise<string> {
+  return sha256HexBytes(new TextEncoder().encode(input).buffer as ArrayBuffer);
+}
+
+function countPdfPagesHeuristic(bytes: Uint8Array): number {
+  const txt = new TextDecoder("latin1").decode(bytes);
+  const matches = txt.match(/\/Type\s*\/Page\b(?!s)/g);
+  return matches ? matches.length : 0;
+}
 const MAX_PDF_BYTES = 4 * 1024 * 1024; // 4 MB cap for flattened A4 PDF
 const OWNER_ONLY_FLAT_DOCS = new Set(["no_dues", "noc_loan", "noc_sale", "noc_rent"]);
 
@@ -296,11 +306,14 @@ documentRoutes.get("/", async (c) => {
       rejectedAt: documentRequests.rejectedAt,
       rejectReason: documentRequests.rejectReason,
       referenceNo: documentRequests.referenceNo,
+      reservedRefNo: documentRequests.reservedRefNo,
+      snapshotSha256: documentRequests.snapshotSha256,
       issuedAt: documentRequests.issuedAt,
       letterSnapshotJson: documentRequests.letterSnapshotJson,
       pdfKey: documentRequests.pdfKey,
       pdfVersion: documentRequests.pdfVersion,
       pdfSha256: documentRequests.pdfSha256,
+      pdfPageCount: documentRequests.pdfPageCount,
       cancelledAt: documentRequests.cancelledAt,
       cancelReason: documentRequests.cancelReason,
       createdAt: documentRequests.createdAt,
@@ -355,9 +368,13 @@ documentRoutes.get("/:id", async (c) => {
       rejectedAt: documentRequests.rejectedAt,
       rejectReason: documentRequests.rejectReason,
       referenceNo: documentRequests.referenceNo,
+      reservedRefNo: documentRequests.reservedRefNo,
+      snapshotSha256: documentRequests.snapshotSha256,
       issuedAt: documentRequests.issuedAt,
       letterSnapshotJson: documentRequests.letterSnapshotJson,
       pdfKey: documentRequests.pdfKey,
+      pdfVersion: documentRequests.pdfVersion,
+      pdfPageCount: documentRequests.pdfPageCount,
       cancelledBy: documentRequests.cancelledBy,
       cancelledAt: documentRequests.cancelledAt,
       cancelReason: documentRequests.cancelReason,
@@ -439,6 +456,27 @@ documentRoutes.post("/", async (c) => {
         { error: "FORBIDDEN", message: "No Dues and NOC letters can only be requested for your own flat." },
         403,
       );
+    }
+    // Committee roles must prove actual ownership of the flat via ownership_history
+    if (auth.role !== "owner") {
+      const [ownRow] = await db
+        .select({ id: ownershipHistory.id })
+        .from(ownershipHistory)
+        .where(
+          and(
+            eq(ownershipHistory.societyId, auth.societyId),
+            eq(ownershipHistory.flatId, auth.flatId),
+            eq(ownershipHistory.userId, auth.sub),
+            sql`${ownershipHistory.endDate} IS NULL`,
+          ),
+        )
+        .limit(1);
+      if (!ownRow) {
+        return c.json(
+          { error: "FORBIDDEN", message: "Only the registered owner of this flat can request No Dues or NOC letters." },
+          403,
+        );
+      }
     }
   }
 
@@ -665,6 +703,19 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
   }
 
   const lh = parseLetterheadSettings(soc.settingsJson, soc);
+  const missingAssets: string[] = [];
+  if (!lh.sealKey) missingAssets.push("Society Seal/Stamp");
+  if (!lh.signatures.chairman) missingAssets.push("Chairman Signature");
+  if (!lh.signatures.secretary) missingAssets.push("Secretary Signature");
+  if (missingAssets.length > 0) {
+    return c.json(
+      {
+        error: "LETTERHEAD_INCOMPLETE",
+        message: `Cannot issue official letter until Letterhead Settings has: ${missingAssets.join(", ")}.`,
+      },
+      409,
+    );
+  }
   const language: "en" | "mr" = reqRow.language === "mr" ? "mr" : "en";
   let detailsObj: Record<string, string> = {};
   try {
@@ -689,6 +740,7 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
     duesOverrideReason: overrideReason || null,
   });
 
+  const alreadyReserved = reqRow.reservedRefNo || reqRow.referenceNo;
   const year = new Date().getUTCFullYear();
   await db
     .insert(letterSequences)
@@ -697,13 +749,19 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const now = nowIso();
-    const [seqRow] = await db
-      .select({ lastSeq: letterSequences.lastSeq })
-      .from(letterSequences)
-      .where(and(eq(letterSequences.societyId, auth.societyId), eq(letterSequences.year, year)))
-      .limit(1);
-    const expectedSeq = seqRow?.lastSeq ?? 0;
-    const referenceNo = `${lh.refPrefix}/${year}/${String(expectedSeq + 1).padStart(3, "0")}`;
+    let expectedSeq = 0;
+    let referenceNo: string;
+    if (alreadyReserved) {
+      referenceNo = alreadyReserved;
+    } else {
+      const [seqRow] = await db
+        .select({ lastSeq: letterSequences.lastSeq })
+        .from(letterSequences)
+        .where(and(eq(letterSequences.societyId, auth.societyId), eq(letterSequences.year, year)))
+        .limit(1);
+      expectedSeq = seqRow?.lastSeq ?? 0;
+      referenceNo = `${lh.refPrefix}/${year}/${String(expectedSeq + 1).padStart(3, "0")}`;
+    }
 
     const snapshot = {
       referenceNo,
@@ -726,9 +784,11 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
       },
     };
     const snapshotJson = JSON.stringify(snapshot);
+    const snapshotSha256 = await sha256HexString(snapshotJson);
 
-    try {
-      await db.batch([
+    const ops: BatchItem<"sqlite">[] = [];
+    if (!alreadyReserved) {
+      ops.push(
         db
           .update(letterSequences)
           .set({ lastSeq: sql`${letterSequences.lastSeq} + 1` })
@@ -740,46 +800,53 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
             ),
           ),
         makeBatchGuard(db, auth.societyId),
-        db
-          .update(documentRequests)
-          .set({
-            status: "approved",
-            detailsJson: JSON.stringify(detailsObj),
-            duesPaiseAtReview: liveDuesPaise,
-            duesOverrideReason: overrideReason || null,
-            approvedBy: auth.sub,
-            approvedAt: now,
-            referenceNo,
-            issuedAt: now,
-            letterSnapshotJson: snapshotJson,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(documentRequests.societyId, auth.societyId),
-              eq(documentRequests.id, id),
-              inArray(documentRequests.status, ["pending_review", "reviewed"]),
-            ),
+      );
+    }
+    ops.push(
+      db
+        .update(documentRequests)
+        .set({
+          // Approved with reserved ref — flips to 'issued' atomically only when PDF upload succeeds!
+          status: "approved",
+          detailsJson: JSON.stringify(detailsObj),
+          duesPaiseAtReview: liveDuesPaise,
+          duesOverrideReason: overrideReason || null,
+          approvedBy: auth.sub,
+          approvedAt: now,
+          reservedRefNo: referenceNo,
+          snapshotSha256,
+          letterSnapshotJson: snapshotJson,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(documentRequests.societyId, auth.societyId),
+            eq(documentRequests.id, id),
+            inArray(documentRequests.status, ["pending_review", "reviewed"]),
           ),
-        makeBatchGuard(db, auth.societyId),
-        db.insert(auditLog).values({
-          id: newId(),
-          societyId: auth.societyId,
-          userId: auth.sub,
-          action: "document.approve",
-          entity: "document_request",
-          entityId: id,
-          diffJson: JSON.stringify({
-            actorRole: auth.role,
-            docType: reqRow.docType,
-            flatNo: flatRow?.flatNo || null,
-            referenceNo,
-            amountPaise: liveDuesPaise,
-            ...(overrideReason ? { reason: overrideReason } : {}),
-          }),
-          createdAt: now,
+        ),
+      makeBatchGuard(db, auth.societyId),
+      db.insert(auditLog).values({
+        id: newId(),
+        societyId: auth.societyId,
+        userId: auth.sub,
+        action: "document.approve",
+        entity: "document_request",
+        entityId: id,
+        diffJson: JSON.stringify({
+          actorRole: auth.role,
+          docType: reqRow.docType,
+          flatNo: flatRow?.flatNo || null,
+          referenceNo,
+          amountPaise: liveDuesPaise,
+          ...(overrideReason ? { reason: overrideReason } : {}),
         }),
-      ]);
+        createdAt: now,
+      }),
+    );
+
+    try {
+      await db.batch(ops as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
 
       const [updated] = await db
         .select()
@@ -822,7 +889,11 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
     .select({
       id: documentRequests.id,
       status: documentRequests.status,
+      docType: documentRequests.docType,
       referenceNo: documentRequests.referenceNo,
+      reservedRefNo: documentRequests.reservedRefNo,
+      snapshotSha256: documentRequests.snapshotSha256,
+      letterSnapshotJson: documentRequests.letterSnapshotJson,
       pdfKey: documentRequests.pdfKey,
       pdfVersion: documentRequests.pdfVersion,
       pdfSha256: documentRequests.pdfSha256,
@@ -834,14 +905,18 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
   if (!reqRow) {
     return c.json({ error: "NOT_FOUND", message: "Document request not found" }, 404);
   }
-  if (reqRow.status !== "approved") {
-    return c.json({ error: "CONFLICT", message: "Only approved letters can store an issued PDF" }, 409);
+  if (reqRow.status !== "approved" && reqRow.status !== "issued") {
+    return c.json({ error: "CONFLICT", message: "Only approved/issued letters can store a PDF" }, 409);
   }
 
   const form = await c.req.formData();
   const file = form.get("file");
   const isRegenerate = String(form.get("regenerate") || "") === "1";
   const reason = String(form.get("reason") || "").trim();
+  const claimedRef = String(form.get("referenceNo") || "").trim();
+  const claimedSnapHash = String(form.get("snapshotSha256") || "").trim();
+  const claimedPages = Number(form.get("pageCount") || 0);
+  const expectedRef = reqRow.referenceNo || reqRow.reservedRefNo || "";
 
   if (reqRow.pdfKey) {
     if (!isRegenerate) {
@@ -856,6 +931,14 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
     if (!reason) {
       return c.json({ error: "BAD_REQUEST", message: "Reason is required to regenerate an issued PDF." }, 400);
     }
+  }
+
+  // Bind uploaded PDF strictly to the approved snapshot & reference number
+  if (claimedRef && claimedRef !== expectedRef) {
+    return c.json({ error: "CONFLICT", message: "PDF reference number does not match this letter." }, 409);
+  }
+  if (claimedSnapHash && reqRow.snapshotSha256 && claimedSnapHash !== reqRow.snapshotSha256) {
+    return c.json({ error: "CONFLICT", message: "PDF snapshot hash mismatch. Please reload and retry." }, 409);
   }
 
   if (!(file instanceof File)) {
@@ -880,9 +963,16 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
   if (!isPdf) {
     return c.json({ error: "BAD_REQUEST", message: "Invalid PDF content" }, 400);
   }
+  const tailTxt = new TextDecoder("latin1").decode(bytes.slice(Math.max(0, bytes.length - 64)));
+  if (!tailTxt.includes("%%EOF")) {
+    return c.json({ error: "BAD_REQUEST", message: "Incomplete/truncated PDF file" }, 400);
+  }
 
+  const detectedPages = countPdfPagesHeuristic(bytes);
+  const pageCount = detectedPages > 0 ? detectedPages : claimedPages > 0 ? Math.round(claimedPages) : 1;
   const sha256 = await sha256HexBytes(buf);
-  const nextVersion = Math.max(0, Number(reqRow.pdfVersion || 0)) + 1;
+  const expectedVersion = Math.max(0, Number(reqRow.pdfVersion || 0));
+  const nextVersion = expectedVersion + 1;
   const key = `societies/${auth.societyId}/letters/${id}-v${nextVersion}.pdf`;
   const now = nowIso();
 
@@ -894,7 +984,7 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
   }
   if (reqRow.pdfKey) {
     history.push({
-      version: reqRow.pdfVersion || 1,
+      version: expectedVersion || 1,
       pdfKey: reqRow.pdfKey,
       sha256: reqRow.pdfSha256 || null,
       replacedAt: now,
@@ -903,25 +993,49 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
     });
   }
 
+  // Atomic conditional version lock: loser of concurrent upload receives 409 without overwriting issued PDF
+  const [claimed] = await db
+    .update(documentRequests)
+    .set({
+      status: "issued",
+      referenceNo: expectedRef || reqRow.referenceNo,
+      issuedAt: now,
+      pdfKey: key,
+      pdfVersion: nextVersion,
+      pdfSha256: sha256,
+      pdfPageCount: pageCount,
+      pdfHistoryJson: JSON.stringify(history),
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(documentRequests.societyId, auth.societyId),
+        eq(documentRequests.id, id),
+        eq(documentRequests.pdfVersion, expectedVersion),
+        inArray(documentRequests.status, ["approved", "issued"]),
+      ),
+    )
+    .returning({ id: documentRequests.id });
+
+  if (!claimed) {
+    return c.json(
+      { error: "CONFLICT", message: "Issued PDF was already saved concurrently. Please refresh." },
+      409,
+    );
+  }
+
   await c.env.BUCKET.put(key, buf, {
     httpMetadata: { contentType: "application/pdf" },
     customMetadata: {
       societyId: auth.societyId,
-      referenceNo: reqRow.referenceNo || "",
+      referenceNo: expectedRef,
+      docType: reqRow.docType,
+      snapshotSha256: reqRow.snapshotSha256 || "",
       version: String(nextVersion),
+      pageCount: String(pageCount),
       sha256,
     },
   });
-  await db
-    .update(documentRequests)
-    .set({
-      pdfKey: key,
-      pdfVersion: nextVersion,
-      pdfSha256: sha256,
-      pdfHistoryJson: JSON.stringify(history),
-      updatedAt: now,
-    })
-    .where(and(eq(documentRequests.societyId, auth.societyId), eq(documentRequests.id, id)));
 
   await writeAuditLog(db, {
     societyId: auth.societyId,
@@ -931,13 +1045,13 @@ documentRoutes.post("/:id/upload-pdf", requireRole("chairman", "secretary", "tre
     entityId: id,
     diff: {
       actorRole: auth.role,
-      referenceNo: reqRow.referenceNo,
-      note: `v${nextVersion}`,
+      referenceNo: expectedRef,
+      note: `v${nextVersion} · ${pageCount}p`,
       ...(reason ? { reason } : {}),
     },
   });
 
-  return c.json({ ok: true, pdfKey: key, pdfVersion: nextVersion, pdfSha256: sha256 });
+  return c.json({ ok: true, status: "issued", referenceNo: expectedRef, pdfKey: key, pdfVersion: nextVersion, pdfSha256: sha256, pageCount });
 });
 
 documentRoutes.get("/:id/download", async (c) => {
@@ -972,9 +1086,9 @@ documentRoutes.get("/:id/download", async (c) => {
   if (!canView) {
     return c.json({ error: "FORBIDDEN", message: "Insufficient permissions" }, 403);
   }
-  if (row.status === "cancelled" && !isCommittee) {
+  if (row.status === "cancelled") {
     return c.json(
-      { error: "FORBIDDEN", message: "This letter has been cancelled and cannot be downloaded." },
+      { error: "FORBIDDEN", message: "Cancelled letters cannot be downloaded as raw PDF. Use View / Print to see the CANCELLED watermarked record." },
       403,
     );
   }
@@ -1075,15 +1189,17 @@ documentRoutes.post("/:id/cancel", requireRole("chairman", "secretary"), async (
   if (auth.role !== "chairman" && requesterMember?.role !== "chairman") {
     return c.json({ error: "FORBIDDEN", message: "Only Chairman can cancel an issued letter" }, 403);
   }
-  if (reqRow.status !== "approved") {
+  if (reqRow.status !== "approved" && reqRow.status !== "issued") {
     return c.json({ error: "CONFLICT", message: "Only approved/issued letters can be cancelled" }, 409);
   }
 
   const now = nowIso();
+  const lockedRef = reqRow.referenceNo || reqRow.reservedRefNo || null;
   const [updated] = await db
     .update(documentRequests)
     .set({
       status: "cancelled",
+      referenceNo: lockedRef,
       cancelledBy: auth.sub,
       cancelledAt: now,
       cancelReason: reason,
@@ -1093,7 +1209,7 @@ documentRoutes.post("/:id/cancel", requireRole("chairman", "secretary"), async (
       and(
         eq(documentRequests.societyId, auth.societyId),
         eq(documentRequests.id, id),
-        eq(documentRequests.status, "approved"),
+        inArray(documentRequests.status, ["approved", "issued"]),
       ),
     )
     .returning();

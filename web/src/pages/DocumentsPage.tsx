@@ -40,7 +40,7 @@ interface DocRequestRow {
   language: "en" | "mr";
   reason: string;
   detailsJson: string;
-  status: "pending_review" | "reviewed" | "approved" | "rejected" | "cancelled";
+  status: "pending_review" | "reviewed" | "approved" | "issued" | "rejected" | "cancelled";
   duesPaiseAtReview: number | null;
   duesOverrideReason: string | null;
   reviewNote: string | null;
@@ -49,9 +49,13 @@ interface DocRequestRow {
   rejectedAt: string | null;
   rejectReason: string | null;
   referenceNo: string | null;
+  reservedRefNo?: string | null;
+  snapshotSha256?: string | null;
   issuedAt: string | null;
   letterSnapshotJson: string | null;
   pdfKey: string | null;
+  pdfVersion?: number;
+  pdfPageCount?: number | null;
   cancelledAt: string | null;
   cancelReason: string | null;
   createdAt: string;
@@ -82,6 +86,8 @@ function statusLabel(status: string): { text: string; cls: string } {
     case "reviewed":
       return { text: "Reviewed", cls: "bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300" };
     case "approved":
+      return { text: "Approved (Pending PDF)", cls: "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300" };
+    case "issued":
       return { text: "Issued", cls: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300" };
     case "rejected":
       return { text: "Rejected", cls: "bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300" };
@@ -185,6 +191,15 @@ export default function DocumentsPage() {
     assets: LetterImageAssets;
   } | null>(null);
   const offscreenRef = useRef<HTMLDivElement>(null);
+  const [previewScale, setPreviewScale] = useState(1);
+
+  useEffect(() => {
+    if (!previewDoc) return;
+    const calc = () => setPreviewScale(Math.min(1, Math.max(0.36, (window.innerWidth - 40) / 794)));
+    calc();
+    window.addEventListener("resize", calc);
+    return () => window.removeEventListener("resize", calc);
+  }, [previewDoc]);
 
   async function loadRequests(targetPage = page, targetFilter = filter) {
     setLoading(true);
@@ -216,7 +231,7 @@ export default function DocumentsPage() {
   async function flattenAndUploadPdf(
     docId: string,
     snapshot: LetterSnapshot,
-    opts?: { regenerate?: boolean; reason?: string },
+    opts?: { regenerate?: boolean; reason?: string; snapshotSha256?: string | null },
   ): Promise<{ ok: boolean; error?: string }> {
     try {
       const assets = await loadAssetsForSnapshot(snapshot, true);
@@ -226,8 +241,11 @@ export default function DocumentsPage() {
       });
       await new Promise((r) => setTimeout(r, 350));
       if (!offscreenRef.current) return { ok: false, error: "Renderer unavailable" };
-      const blob = await generateLetterPdfBlob(offscreenRef.current);
-      await uploadLetterPdf(docId, blob, snapshot.referenceNo, opts);
+      const { blob, pageCount } = await generateLetterPdfBlob(offscreenRef.current);
+      await uploadLetterPdf(docId, blob, snapshot.referenceNo, {
+        ...opts,
+        pageCount,
+      });
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : "PDF generation failed";
@@ -359,14 +377,20 @@ export default function DocumentsPage() {
         },
       );
       let pdfRes: { ok: boolean; error?: string } = { ok: false };
+      const displayRef = res.request.referenceNo || res.request.reservedRefNo || "";
       if (res.request.letterSnapshotJson) {
         const snap = JSON.parse(res.request.letterSnapshotJson) as LetterSnapshot;
-        pdfRes = await flattenAndUploadPdf(res.request.id, snap);
+        pdfRes = await flattenAndUploadPdf(res.request.id, snap, {
+          snapshotSha256: res.request.snapshotSha256 ?? null,
+        });
       }
       if (pdfRes.ok) {
-        toast.success(`Letter ${res.request.referenceNo} issued & PDF saved`);
+        toast.success(`Letter ${displayRef} issued & PDF saved`);
       } else {
-        toast.error(pdfRes.error || `Letter ${res.request.referenceNo} issued, but PDF save failed`);
+        toast.error(
+          pdfRes.error ||
+            `Approved (ref ${displayRef} reserved), but PDF save failed — click "Save PDF" to retry without burning a new number.`,
+        );
       }
       setApproveTarget(null);
       await loadRequests();
@@ -436,7 +460,10 @@ export default function DocumentsPage() {
     setBusyId(row.id);
     try {
       const snapshot = JSON.parse(row.letterSnapshotJson) as LetterSnapshot;
-      const res = await flattenAndUploadPdf(row.id, snapshot, opts);
+      const res = await flattenAndUploadPdf(row.id, snapshot, {
+        ...opts,
+        snapshotSha256: row.snapshotSha256 ?? null,
+      });
       if (res.ok) {
         toast.success(opts?.regenerate ? "PDF regenerated as new version" : "PDF generated & saved to society storage");
         setRegenTarget(null);
@@ -485,7 +512,8 @@ export default function DocumentsPage() {
           ["all", "All"],
           ["pending_review", "Pending Review"],
           ["reviewed", "Reviewed"],
-          ["approved", "Issued"],
+          ["approved", "Pending PDF"],
+          ["issued", "Issued"],
           ["rejected", "Rejected"],
           ["cancelled", "Cancelled"],
         ].map(([key, label]) => (
@@ -540,9 +568,9 @@ export default function DocumentsPage() {
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                         {row.language === "mr" ? "मराठी" : "EN"}
                       </span>
-                      {row.referenceNo && (
+                      {(row.referenceNo || (isCommittee && row.reservedRefNo)) && (
                         <code className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
-                          {row.referenceNo}
+                          {row.referenceNo || `Reserved: ${row.reservedRefNo}`}
                         </code>
                       )}
                     </div>
@@ -618,7 +646,7 @@ export default function DocumentsPage() {
                         Reject
                       </button>
                     )}
-                    {row.pdfKey && (row.status !== "cancelled" || isCommittee) && (
+                    {row.pdfKey && row.status !== "cancelled" && (
                       <button
                         type="button"
                         onClick={() =>
@@ -632,7 +660,7 @@ export default function DocumentsPage() {
                         Download PDF
                       </button>
                     )}
-                    {row.letterSnapshotJson && (row.status !== "cancelled" || isCommittee) && (
+                    {row.letterSnapshotJson && (row.status === "issued" || isCommittee) && (
                       <button
                         type="button"
                         disabled={busyId === row.id}
@@ -643,7 +671,7 @@ export default function DocumentsPage() {
                         {row.status === "cancelled" ? "View Cancelled" : "View / Print"}
                       </button>
                     )}
-                    {isCommittee && row.status === "approved" && !row.pdfKey && row.letterSnapshotJson && (
+                    {isCommittee && (row.status === "approved" || row.status === "issued") && !row.pdfKey && row.letterSnapshotJson && (
                       <button
                         type="button"
                         disabled={busyId === row.id}
@@ -654,7 +682,7 @@ export default function DocumentsPage() {
                         Save PDF
                       </button>
                     )}
-                    {role === "chairman" && row.status === "approved" && row.pdfKey && row.letterSnapshotJson && (
+                    {role === "chairman" && (row.status === "approved" || row.status === "issued") && row.pdfKey && row.letterSnapshotJson && (
                       <button
                         type="button"
                         disabled={busyId === row.id}
@@ -668,7 +696,7 @@ export default function DocumentsPage() {
                         Regenerate PDF
                       </button>
                     )}
-                    {canReview && row.status === "approved" && (
+                    {canReview && (row.status === "approved" || row.status === "issued") && (
                       <button
                         type="button"
                         onClick={() => setCancelTarget(row)}
@@ -1113,20 +1141,26 @@ export default function DocumentsPage() {
         </form>
       </Modal>
 
-      {/* Full A4 Preview / Print Portal */}
+      {/* Full A4 Preview / Print Portal (responsive scaled preview + exact A4 print) */}
       {previewDoc &&
         createPortal(
-          <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/70 p-4 print:static print:overflow-visible print:bg-white print:p-0">
-            <div className="mx-auto max-w-[830px] space-y-3 print:max-w-none print:space-y-0">
-              <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white p-3 shadow-lg">
+          <div className="letter-preview-overlay fixed inset-0 z-50 overflow-y-auto bg-slate-950/75 p-3 sm:p-5">
+            <div className="mx-auto flex max-w-[840px] flex-col items-center gap-3 print:max-w-none print:gap-0">
+              <div className="no-print sticky top-0 z-20 flex w-full flex-wrap items-center justify-between gap-2 rounded-2xl bg-white/95 p-3 shadow-lg backdrop-blur">
                 <div className="flex items-center gap-2 text-xs">
-                  <StatusBadge status={previewDoc.row.status === "approved" ? "paid" : previewDoc.row.status} />
+                  <StatusBadge
+                    status={
+                      previewDoc.row.status === "issued" || previewDoc.row.status === "approved"
+                        ? "paid"
+                        : previewDoc.row.status
+                    }
+                  />
                   <code className="font-mono font-bold text-slate-800">
                     {previewDoc.snapshot.referenceNo}
                   </code>
                 </div>
-                <div className="flex items-center gap-2">
-                  {previewDoc.row.pdfKey && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {previewDoc.row.pdfKey && previewDoc.row.status !== "cancelled" && (
                     <button
                       type="button"
                       onClick={() =>
@@ -1158,14 +1192,28 @@ export default function DocumentsPage() {
                   </button>
                 </div>
               </div>
-              <div className="overflow-x-auto rounded-2xl shadow-2xl print:overflow-visible print:rounded-none print:shadow-none">
-                <LetterheadView
-                  ref={printRef}
-                  snapshot={previewDoc.snapshot}
-                  assets={previewDoc.assets}
-                  cancelled={previewDoc.row.status === "cancelled"}
-                  cancelReason={previewDoc.row.cancelReason}
-                />
+              <div
+                className="letter-preview-scaler flex w-full justify-center print:block"
+                style={
+                  previewScale < 1
+                    ? {
+                        width: `${Math.round(794 * previewScale)}px`,
+                        transform: `scale(${previewScale})`,
+                        transformOrigin: "top center",
+                        marginBottom: `-${Math.round(1123 * (1 - previewScale))}px`,
+                      }
+                    : undefined
+                }
+              >
+                <div className="shadow-2xl print:shadow-none">
+                  <LetterheadView
+                    ref={printRef}
+                    snapshot={previewDoc.snapshot}
+                    assets={previewDoc.assets}
+                    cancelled={previewDoc.row.status === "cancelled"}
+                    cancelReason={previewDoc.row.cancelReason}
+                  />
+                </div>
               </div>
             </div>
           </div>,

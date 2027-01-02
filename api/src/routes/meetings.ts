@@ -1062,7 +1062,7 @@ meetingRoutes.post("/:id/reopen", requireRole("chairman", "secretary"), async (c
   }
   const [updated] = await db
     .update(meetings)
-    .set({ status: "scheduled", updatedAt: nowIso() })
+    .set({ status: "scheduled", publishMinutesToAll: false, updatedAt: nowIso() })
     .where(and(eq(meetings.societyId, auth.societyId), eq(meetings.id, id), eq(meetings.status, "completed")))
     .returning();
   if (!updated) {
