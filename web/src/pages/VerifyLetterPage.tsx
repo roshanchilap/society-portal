@@ -168,39 +168,39 @@ export default function VerifyLetterPage() {
             </div>
 
             <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200 text-sm dark:divide-slate-800 dark:border-slate-800">
-              <div className="flex justify-between gap-4 px-4 py-2.5">
-                <dt className="text-slate-500 dark:text-slate-400">{isMr ? "संदर्भ क्र." : "Reference No"}</dt>
-                <dd className="font-mono font-semibold">{data.referenceNo}</dd>
+              <div className="flex flex-col gap-0.5 px-4 py-2.5 sm:flex-row sm:justify-between sm:gap-4">
+                <dt className="text-xs text-slate-500 sm:text-sm dark:text-slate-400">{isMr ? "संदर्भ क्र." : "Reference No"}</dt>
+                <dd className="break-all font-mono font-semibold sm:text-right">{data.referenceNo}</dd>
               </div>
-              <div className="flex justify-between gap-4 px-4 py-2.5">
-                <dt className="text-slate-500 dark:text-slate-400">{isMr ? "पत्राचा प्रकार" : "Document Type"}</dt>
-                <dd className="text-right font-medium">{isMr ? data.docTypeLabelMr : data.docTypeLabelEn}</dd>
+              <div className="flex flex-col gap-0.5 px-4 py-2.5 sm:flex-row sm:justify-between sm:gap-4">
+                <dt className="text-xs text-slate-500 sm:text-sm dark:text-slate-400">{isMr ? "पत्राचा प्रकार" : "Document Type"}</dt>
+                <dd className="break-words font-medium sm:text-right">{isMr ? data.docTypeLabelMr : data.docTypeLabelEn}</dd>
               </div>
-              <div className="flex justify-between gap-4 px-4 py-2.5">
-                <dt className="text-slate-500 dark:text-slate-400">{isMr ? "सदस्य" : "Member"}</dt>
-                <dd className="text-right font-medium">{data.requesterName}</dd>
+              <div className="flex flex-col gap-0.5 px-4 py-2.5 sm:flex-row sm:justify-between sm:gap-4">
+                <dt className="text-xs text-slate-500 sm:text-sm dark:text-slate-400">{isMr ? "सदस्य" : "Member"}</dt>
+                <dd className="break-words font-medium sm:text-right">{data.requesterName}</dd>
               </div>
               {data.flatNo && (
-                <div className="flex justify-between gap-4 px-4 py-2.5">
-                  <dt className="text-slate-500 dark:text-slate-400">{isMr ? "फ्लॅट क्र." : "Flat No"}</dt>
-                  <dd className="font-semibold">{data.flatNo}</dd>
+                <div className="flex flex-col gap-0.5 px-4 py-2.5 sm:flex-row sm:justify-between sm:gap-4">
+                  <dt className="text-xs text-slate-500 sm:text-sm dark:text-slate-400">{isMr ? "फ्लॅट क्र." : "Flat No"}</dt>
+                  <dd className="font-semibold sm:text-right">{data.flatNo}</dd>
                 </div>
               )}
-              <div className="flex justify-between gap-4 px-4 py-2.5">
-                <dt className="text-slate-500 dark:text-slate-400">{isMr ? "मंजूरकर्ता" : "Approved By"}</dt>
-                <dd className="text-right">
+              <div className="flex flex-col gap-0.5 px-4 py-2.5 sm:flex-row sm:justify-between sm:gap-4">
+                <dt className="text-xs text-slate-500 sm:text-sm dark:text-slate-400">{isMr ? "मंजूरकर्ता" : "Approved By"}</dt>
+                <dd className="sm:text-right">
                   <span className="font-medium">{data.approvedByName}</span>{" "}
                   <span className="text-xs text-slate-500">({data.approvedByRole})</span>
                 </dd>
               </div>
               {data.approvedAt && (
-                <div className="flex justify-between gap-4 px-4 py-2.5">
-                  <dt className="text-slate-500 dark:text-slate-400">{isMr ? "मंजुरी वेळ" : "Approved At"}</dt>
-                  <dd className="text-right text-xs font-medium">{formatDateTime(data.approvedAt, lang)}</dd>
+                <div className="flex flex-col gap-0.5 px-4 py-2.5 sm:flex-row sm:justify-between sm:gap-4">
+                  <dt className="text-xs text-slate-500 sm:text-sm dark:text-slate-400">{isMr ? "मंजुरी वेळ" : "Approved At"}</dt>
+                  <dd className="text-xs font-medium sm:text-right">{formatDateTime(data.approvedAt, lang)}</dd>
                 </div>
               )}
-              <div className="flex justify-between gap-4 px-4 py-2.5">
-                <dt className="text-slate-500 dark:text-slate-400">{isMr ? "थकबाकी स्थिती" : "Dues Status at Approval"}</dt>
+              <div className="flex flex-col gap-0.5 px-4 py-2.5 sm:flex-row sm:justify-between sm:gap-4">
+                <dt className="text-xs text-slate-500 sm:text-sm dark:text-slate-400">{isMr ? "थकबाकी स्थिती" : "Dues Status at Approval"}</dt>
                 <dd
                   className={
                     data.duesStatus === "clear"

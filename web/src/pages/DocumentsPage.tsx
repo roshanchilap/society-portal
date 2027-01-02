@@ -23,6 +23,7 @@ import {
   downloadLetterPdf,
   fetchProtectedAsDataUrl,
   generateLetterPdfBlob,
+  generateVerifyQrDataUrl,
   uploadLetterPdf,
 } from "../lib/letterPdf";
 import { useScrollLock } from "../lib/useScrollLock";
@@ -256,15 +257,23 @@ export default function DocumentsPage() {
     try {
       const assets = await loadAssetsForSnapshot(snapshot, true);
       const token = opts?.verifyToken ?? snapshot.verifyToken ?? null;
+      if (!token) {
+        return { ok: false, error: "QR could not be generated. Please retry." };
+      }
+      // Pre-generate QR deterministically BEFORE mounting offscreen renderer (never silently skip QR!)
+      const qrDataUrl = await generateVerifyQrDataUrl(token);
+      assets.qrDataUrl = qrDataUrl;
+
       await new Promise<void>((resolve) => {
         setRenderJob({ docId, snapshot, assets, verifyToken: token });
-        setTimeout(() => resolve(), 250);
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
       });
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 150));
       if (!offscreenRef.current) return { ok: false, error: "Renderer unavailable" };
       const { blob, pageCount } = await generateLetterPdfBlob(offscreenRef.current, {
         refNo: snapshot.referenceNo,
         snapshotSha256: opts?.snapshotSha256 ?? null,
+        requireQr: true,
       });
       await uploadLetterPdf(docId, blob, snapshot.referenceNo, {
         ...opts,
@@ -472,6 +481,14 @@ export default function DocumentsPage() {
     try {
       const snapshot = JSON.parse(row.letterSnapshotJson) as LetterSnapshot;
       const assets = await loadAssetsForSnapshot(snapshot);
+      const token = row.verifyToken ?? snapshot.verifyToken ?? null;
+      if (token) {
+        try {
+          assets.qrDataUrl = await generateVerifyQrDataUrl(token);
+        } catch {
+          // Preview can still show letter; PDF generation enforces QR strictly
+        }
+      }
       setPreviewDoc({ row, snapshot, assets });
     } catch {
       toast.error("Could not load letter preview");
@@ -512,6 +529,16 @@ export default function DocumentsPage() {
   const hasLegacyPending =
     role === "chairman" &&
     requests.some((r) => Boolean(r.pdfKey) && (!r.pdfSha256 || !r.pdfIntegrityStatus || !r.verifyToken));
+
+  const legacyNeedsQrRows =
+    role === "chairman"
+      ? requests.filter(
+          (r) =>
+            r.pdfIntegrityStatus === "legacy_verified" &&
+            r.status !== "cancelled" &&
+            Boolean(r.letterSnapshotJson),
+        )
+      : [];
 
   async function handleBackfillLegacy() {
     setBusyId("__backfill__");
@@ -557,7 +584,7 @@ export default function DocumentsPage() {
         }
       />
 
-      <div className="flex flex-wrap gap-1.5">
+      <div className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0">
         {[
           ["all", "All"],
           ["pending_review", "Pending Review"],
@@ -574,7 +601,7 @@ export default function DocumentsPage() {
               setFilter(key);
               setPage(1);
             }}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+            className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition sm:py-1.5 ${
               filter === key
                 ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
                 : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-800"
@@ -588,13 +615,41 @@ export default function DocumentsPage() {
             type="button"
             disabled={busyId === "__backfill__"}
             onClick={handleBackfillLegacy}
-            className="ml-auto inline-flex items-center gap-1 rounded-lg bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100 disabled:opacity-60 dark:bg-amber-500/15 dark:text-amber-200 dark:ring-amber-500/30"
+            className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100 disabled:opacity-60 sm:ml-auto sm:py-1.5 dark:bg-amber-500/15 dark:text-amber-200 dark:ring-amber-500/30"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busyId === "__backfill__" ? "animate-spin" : ""}`} />
             Verify Legacy PDFs
           </button>
         )}
       </div>
+
+      {legacyNeedsQrRows.length > 0 && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+          <div className="text-xs font-bold">
+            Legacy letters needing QR regeneration ({legacyNeedsQrRows.length})
+          </div>
+          <p className="mt-0.5 text-[11px] text-amber-800 dark:text-amber-200/80">
+            These older PDFs have a verification token &amp; baseline hash, but do not have a printed QR code yet. Regenerate to add QR, verify URL, and new version while keeping old PDF history.
+          </p>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            {legacyNeedsQrRows.map((lr) => (
+              <button
+                key={lr.id}
+                type="button"
+                disabled={busyId === lr.id}
+                onClick={() => {
+                  setRegenTarget(lr);
+                  setRegenReason("Add QR verification code & verify URL to legacy letter");
+                }}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 ring-1 ring-amber-300 hover:bg-amber-100 dark:bg-slate-900 dark:text-amber-200 dark:ring-amber-500/40"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <code className="font-mono">{lr.referenceNo || lr.id.slice(0, 8)}</code>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {loading ? (
         <LoadingCards count={3} />
@@ -619,8 +674,8 @@ export default function DocumentsPage() {
                 key={row.id}
                 className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800"
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
+                  <div className="min-w-0 flex-1 space-y-1.5 break-words">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-bold text-slate-900 dark:text-white">{label}</span>
                       <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${st.cls}`}>
@@ -698,7 +753,7 @@ export default function DocumentsPage() {
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex w-full flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 sm:w-auto sm:border-t-0 sm:pt-0 dark:border-slate-800 [&>a]:min-h-[36px] [&>button]:min-h-[36px]">
                     {canReview && (row.status === "pending_review" || row.status === "reviewed") && (
                       <button
                         type="button"

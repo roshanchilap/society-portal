@@ -1345,9 +1345,10 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.equal((await req(`/api/files/view/${up2Json.pdfKey}`, "GET", docTenantTok)).status, 403);
   assert.equal((await req(`/api/files/view/${up2Json.pdfKey}`, "GET", chairToken)).status, 403);
 
-  // Public QR verification works WITHOUT auth and hides private body/pdfKey
+  // Public QR verification works WITHOUT auth, sets no-store, and hides private body/pdfKey
   const pubVerBefore = await app.request(`/api/public/documents/verify/${tDocVerifyToken}`, { method: "GET" }, env);
   assert.equal(pubVerBefore.status, 200);
+  assert.ok((pubVerBefore.headers.get("cache-control") || "").includes("no-store"));
   const pubVerBeforeJson = await pubVerBefore.json();
   assert.equal(pubVerBeforeJson.verification.status, "issued");
   assert.equal(pubVerBeforeJson.verification.referenceNo, tDocRef);
@@ -1370,9 +1371,28 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   );
   const pubVerAfter = await app.request(`/api/public/documents/verify/${tDocVerifyToken}`, { method: "GET" }, env);
   assert.equal(pubVerAfter.status, 200);
+  assert.ok((pubVerAfter.headers.get("cache-control") || "").includes("no-store"));
   const pubVerAfterJson = await pubVerAfter.json();
   assert.equal(pubVerAfterJson.verification.status, "cancelled");
   assert.equal(pubVerAfterJson.verification.cancelReason, "Superseded");
+
+  // Rate limit on public verify endpoint returns 429 after 20 requests in window
+  const rlToken = "abcdef0123456789abcdef0123456789";
+  for (let i = 0; i < 20; i++) {
+    await app.request(
+      `/api/public/documents/verify/${rlToken}`,
+      { method: "GET", headers: { "cf-connecting-ip": "203.0.113.99" } },
+      env,
+    );
+  }
+  const rlBlocked = await app.request(
+    `/api/public/documents/verify/${rlToken}`,
+    { method: "GET", headers: { "cf-connecting-ip": "203.0.113.99" } },
+    env,
+  );
+  assert.equal(rlBlocked.status, 429);
+  const rlJson = await rlBlocked.json();
+  assert.equal(rlJson.error, "RATE_LIMITED");
   assert.equal(
     (await req(`/api/documents/${tenantDoc.data.request.id}/download`, "GET", docTenantTok)).status,
     403,
@@ -1453,6 +1473,13 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   const legacyMissDl = await req(`/api/documents/${legacyMissId}/download`, "GET", chairToken);
   assert.equal(legacyMissDl.status, 409);
   assert.equal(legacyMissDl.data.error, "PDF_MISSING");
+
+  // Legacy pdf_missing row with a verify token returns definitive status (200), not 404
+  const missTok = "11112222333344445555666677778888";
+  sqlite.prepare(`UPDATE document_requests SET verify_token = ? WHERE id = ?`).run(missTok, legacyMissId);
+  const missVer = await app.request(`/api/public/documents/verify/${missTok}`, { method: "GET" }, env);
+  assert.equal(missVer.status, 200);
+  assert.equal((await missVer.json()).verification.pdfIntegrityStatus, "pdf_missing");
 
   // 13. Notifications inbox includes documents & meetings (audience-filtered, tenants see no meetings)
   const chairNotif = await req("/api/directory/notifications", "GET", chairToken);

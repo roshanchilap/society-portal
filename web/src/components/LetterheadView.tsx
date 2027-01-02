@@ -48,6 +48,7 @@ export interface LetterImageAssets {
   sealDataUrl?: string | null;
   chairmanSigDataUrl?: string | null;
   secretarySigDataUrl?: string | null;
+  qrDataUrl?: string | null;
 }
 
 interface LetterheadViewProps {
@@ -74,7 +75,7 @@ export function paginateParagraphs(paragraphs: string[], isMr: boolean): PageChu
   const lineHeightPx = 28;
   const paraGapPx = 16;
   const headingAndSubjectPx = 128;
-  const sigBlockPx = 225;
+  const sigBlockPx = 330; // signatures + seal + 23mm QR verification strip
   const usableBodyPx = 740; // conservative budget inside 1123px A4 height
 
   const estimateLines = (text: string) => Math.max(1, Math.ceil(text.length / charsPerLine));
@@ -162,33 +163,41 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
     const addr = isMr ? lh.addressMr || lh.addressEn : lh.addressEn || lh.addressMr;
     const dateLabel = formatDate(snapshot.issuedAt, isMr ? "mr" : "en");
     const activeToken = verifyToken || snapshot.verifyToken || null;
-    const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+    const [fallbackQrDataUrl, setFallbackQrDataUrl] = useState<string | null>(null);
+    const qrDataUrl = assets.qrDataUrl || fallbackQrDataUrl;
+    const shortVerifyHost =
+      typeof window !== "undefined" ? window.location.host : "srtech-society.pages.dev";
+    const shortVerifyUrl = activeToken ? `${shortVerifyHost}/verify/${activeToken}` : null;
 
     useEffect(() => {
+      if (assets.qrDataUrl) {
+        setFallbackQrDataUrl(null);
+        return;
+      }
       let alive = true;
       if (!activeToken || typeof window === "undefined") {
-        setQrDataUrl(null);
+        setFallbackQrDataUrl(null);
         return;
       }
       const verifyUrl = `${window.location.origin}/verify/${activeToken}`;
       import("qrcode")
         .then((mod) =>
           mod.toDataURL(verifyUrl, {
-            width: 140,
-            margin: 1,
+            width: 280,
+            margin: 2,
             color: { dark: "#111827", light: "#ffffff" },
           }),
         )
         .then((url) => {
-          if (alive) setQrDataUrl(url);
+          if (alive) setFallbackQrDataUrl(url);
         })
         .catch(() => {
-          if (alive) setQrDataUrl(null);
+          if (alive) setFallbackQrDataUrl(null);
         });
       return () => {
         alive = false;
       };
-    }, [activeToken]);
+    }, [activeToken, assets.qrDataUrl]);
 
     const pages = useMemo(
       () => paginateParagraphs(snapshot.paragraphs, isMr),
@@ -503,15 +512,73 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
                     </div>
                   </div>
                 </div>
+
+                {/* Print-ready ~23mm QR verification strip with human-readable fallback URL & Ref No */}
+                {(qrDataUrl || shortVerifyUrl) && (
+                  <div
+                    style={{
+                      marginTop: "18px",
+                      padding: "8px 12px",
+                      border: "1px solid #d1d5db",
+                      borderRadius: "8px",
+                      backgroundColor: "#f9fafb",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "12px",
+                    }}
+                  >
+                    {qrDataUrl && (
+                      <img
+                        src={qrDataUrl}
+                        data-verify-qr="true"
+                        alt="QR Verify"
+                        style={{
+                          width: "88px",
+                          height: "88px",
+                          padding: "4px",
+                          backgroundColor: "#ffffff",
+                          border: "1px solid #e5e7eb",
+                          borderRadius: "4px",
+                          flexShrink: 0,
+                          boxSizing: "border-box",
+                          imageRendering: "pixelated",
+                        }}
+                      />
+                    )}
+                    <div style={{ minWidth: 0, flex: 1, fontSize: "10.5px", lineHeight: 1.45, color: "#1f2937" }}>
+                      <div style={{ fontWeight: 700, fontSize: "11px", color: "#111827" }}>
+                        {isMr
+                          ? "पत्र पडताळणीसाठी QR स्कॅन करा"
+                          : "Scan QR to verify authenticity & cancellation status"}
+                      </div>
+                      <div style={{ marginTop: "2px", fontFamily: "monospace", fontSize: "10.5px", fontWeight: 700, color: "#111827" }}>
+                        {isMr ? "संदर्भ क्र." : "Ref"}: {snapshot.referenceNo}
+                      </div>
+                      {shortVerifyUrl && (
+                        <div
+                          style={{
+                            marginTop: "2px",
+                            fontFamily: "monospace",
+                            fontSize: "9.5px",
+                            color: "#374151",
+                            wordBreak: "break-all",
+                          }}
+                        >
+                          Verify: {shortVerifyUrl}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Page Footer with optional QR Verification + Page X of Y */}
+            {/* Page Footer with Page X of Y */}
             <div
               style={{
                 position: "relative",
                 zIndex: 1,
-                marginTop: "16px",
+                marginTop: "12px",
                 paddingTop: "8px",
                 borderTop: "1px solid #e5e7eb",
                 display: "flex",
@@ -523,36 +590,11 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
                 flexShrink: 0,
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                {qrDataUrl && page.showSignatures && (
-                  <img
-                    src={qrDataUrl}
-                    alt="QR Verify"
-                    style={{
-                      width: "46px",
-                      height: "46px",
-                      border: "1px solid #d1d5db",
-                      borderRadius: "4px",
-                      backgroundColor: "#ffffff",
-                      flexShrink: 0,
-                    }}
-                  />
-                )}
-                <div>
-                  <div>
-                    {isMr
-                      ? `संस्थेच्या पोर्टलवरून डिजिटलरीत्या जारी · संदर्भ क्र.: ${snapshot.referenceNo}`
-                      : `Electronically issued via Society Portal · Ref: ${snapshot.referenceNo}`}
-                  </div>
-                  {qrDataUrl && page.showSignatures && (
-                    <div style={{ fontSize: "9px", color: "#374151", marginTop: "2px", fontWeight: 600 }}>
-                      {isMr
-                        ? "पत्र व रद्द स्थिती पडताळणीसाठी QR स्कॅन करा"
-                        : "Scan QR to verify authenticity & status"}
-                    </div>
-                  )}
-                </div>
-              </div>
+              <span>
+                {isMr
+                  ? `संस्थेच्या पोर्टलवरून डिजिटलरीत्या जारी · संदर्भ क्र.: ${snapshot.referenceNo}`
+                  : `Electronically issued via Society Portal · Ref: ${snapshot.referenceNo}`}
+              </span>
               <span style={{ fontWeight: 600, whiteSpace: "nowrap" }}>
                 {isMr ? `पृष्ठ ${pageIdx + 1} / ${pages.length}` : `Page ${pageIdx + 1} of ${pages.length}`}
               </span>

@@ -8,6 +8,7 @@ import {
   documentRequests,
   flats,
   letterSequences,
+  loginAttempts,
   ownershipHistory,
   societies,
   societyMembers,
@@ -93,14 +94,68 @@ async function getActiveRoleUserIds(
   return Array.from(new Set(rows.map((r) => r.userId))).filter((uid) => uid !== excludeUserId);
 }
 
-/* ---------------- PUBLIC QR VERIFICATION (NO AUTH, SAFE FIELDS ONLY) ---------------- */
+/* ---------------- PUBLIC QR VERIFICATION (NO AUTH, RATE-LIMITED, NO-STORE) ---------------- */
+
+const VERIFY_WINDOW_MS = 60_000;
+const VERIFY_MAX_PER_WINDOW = 20;
+
+async function checkPublicVerifyRateLimit(
+  db: DrizzleD1Database,
+  key: string,
+): Promise<boolean> {
+  const nowMs = Date.now();
+  const nowStr = new Date(nowMs).toISOString();
+  const [row] = await db
+    .select()
+    .from(loginAttempts)
+    .where(eq(loginAttempts.key, key))
+    .limit(1);
+
+  if (!row || !row.lockedUntil || row.lockedUntil <= nowStr) {
+    const windowEnd = new Date(nowMs + VERIFY_WINDOW_MS).toISOString();
+    await db
+      .insert(loginAttempts)
+      .values({ key, attempts: 1, lockedUntil: windowEnd, updatedAt: nowStr })
+      .onConflictDoUpdate({
+        target: loginAttempts.key,
+        set: { attempts: 1, lockedUntil: windowEnd, updatedAt: nowStr },
+      });
+    return true;
+  }
+
+  if (row.attempts >= VERIFY_MAX_PER_WINDOW) {
+    return false;
+  }
+
+  await db
+    .update(loginAttempts)
+    .set({ attempts: sql`${loginAttempts.attempts} + 1`, updatedAt: nowStr })
+    .where(eq(loginAttempts.key, key));
+  return true;
+}
 
 documentPublicRoutes.get("/verify/:token", async (c) => {
+  c.header("Cache-Control", "no-store, no-cache, must-revalidate");
+  c.header("Pragma", "no-cache");
+
   const token = (c.req.param("token") || "").trim();
+  const db = drizzle(c.env.DB);
+  const ip =
+    c.req.header("cf-connecting-ip") ||
+    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "unknown";
+  const rateKey = `verify:${ip.slice(0, 64)}:${token.slice(0, 12)}`;
+  const allowed = await checkPublicVerifyRateLimit(db, rateKey);
+  if (!allowed) {
+    return c.json(
+      { error: "RATE_LIMITED", message: "Too many attempts, try again later." },
+      429,
+    );
+  }
+
   if (!/^[a-f0-9]{24,64}$/i.test(token)) {
     return c.json({ error: "NOT_FOUND", message: "Invalid verification token" }, 404);
   }
-  const db = drizzle(c.env.DB);
   const [row] = await db
     .select({
       docType: documentRequests.docType,

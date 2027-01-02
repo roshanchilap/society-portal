@@ -33,13 +33,56 @@ export async function uploadRawAsset(file: File, folder: "letterhead" | "seal" |
   return data.key;
 }
 
+export async function generateVerifyQrDataUrl(verifyToken: string): Promise<string> {
+  if (!verifyToken) {
+    throw new Error("QR could not be generated. Please retry.");
+  }
+  try {
+    const qrMod = await import("qrcode");
+    const origin = typeof window !== "undefined" ? window.location.origin : "https://srtech-society.pages.dev";
+    const verifyUrl = `${origin}/verify/${verifyToken}`;
+    const dataUrl = await qrMod.toDataURL(verifyUrl, {
+      width: 280,
+      margin: 2,
+      color: { dark: "#111827", light: "#ffffff" },
+    });
+    if (!dataUrl || !dataUrl.startsWith("data:image/")) {
+      throw new Error("empty_qr");
+    }
+    return dataUrl;
+  } catch {
+    throw new Error("QR could not be generated. Please retry.");
+  }
+}
+
 export async function generateLetterPdfBlob(
   container: HTMLElement,
-  meta?: { refNo?: string; snapshotSha256?: string | null },
+  meta?: { refNo?: string; snapshotSha256?: string | null; requireQr?: boolean },
 ): Promise<{ blob: Blob; pageCount: number }> {
   if (document.fonts?.ready) {
     await document.fonts.ready;
   }
+
+  // Ensure every image inside the letter (especially QR!) is completely decoded before capturing
+  const imgs = Array.from(container.querySelectorAll<HTMLImageElement>("img"));
+  await Promise.all(
+    imgs.map((img) => {
+      if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        img.addEventListener("load", () => resolve(), { once: true });
+        img.addEventListener("error", () => resolve(), { once: true });
+        setTimeout(() => resolve(), 2500);
+      });
+    }),
+  );
+
+  if (meta?.requireQr) {
+    const qrImg = container.querySelector<HTMLImageElement>('img[data-verify-qr="true"]');
+    if (!qrImg || !qrImg.complete || qrImg.naturalWidth === 0) {
+      throw new Error("QR could not be generated. Please retry.");
+    }
+  }
+
   const [{ toJpeg }, { jsPDF }] = await Promise.all([
     import("html-to-image"),
     import("jspdf"),
