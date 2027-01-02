@@ -820,4 +820,51 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.equal(selDiff.inviteeCount, 1);
   // Make sure ownerBId was used cleanly
   assert.ok(ownerBId);
+
+  // Meeting time, completed RSVP lock, completed Delete lock, Reopen with reason + audit log
+  assert.equal(
+    (
+      await req("/api/meetings", "POST", chairToken, {
+        title: "Bad Time",
+        meetingType: "agm",
+        meetingDate: "2027-01-20",
+        meetingTime: "25:99",
+      })
+    ).status,
+    400,
+  );
+  const timedMtgRes = await req("/api/meetings", "POST", chairToken, {
+    title: "Timed Completed Meeting",
+    meetingType: "sgm",
+    meetingDate: "2027-01-20",
+    meetingTime: "18:30",
+    status: "completed",
+    minutes: "Keep these minutes safe",
+    audience: "all",
+  });
+  assert.equal(timedMtgRes.status, 201);
+  assert.equal(timedMtgRes.data.meeting.meetingTime, "18:30");
+  const timedId = timedMtgRes.data.meeting.id;
+
+  // RSVP rejected on completed meeting (409); Delete rejected on completed meeting (409)
+  assert.equal(
+    (await req(`/api/meetings/${timedId}/rsvp`, "POST", ownerATok, { rsvpStatus: "attending" })).status,
+    409,
+  );
+  assert.equal((await req(`/api/meetings/${timedId}`, "DELETE", chairToken)).status, 409);
+
+  // Reopen requires reason (400), succeeds with reason (200), preserves minutes, writes meeting.reopen audit
+  assert.equal((await req(`/api/meetings/${timedId}/reopen`, "POST", chairToken, {})).status, 400);
+  const reopenRes = await req(`/api/meetings/${timedId}/reopen`, "POST", chairToken, {
+    reason: "Marked complete by mistake",
+  });
+  assert.equal(reopenRes.status, 200);
+  assert.equal(reopenRes.data.meeting.status, "scheduled");
+  assert.equal(reopenRes.data.meeting.minutes, "Keep these minutes safe");
+  assert.equal(
+    (await req(`/api/meetings/${timedId}/rsvp`, "POST", ownerATok, { rsvpStatus: "attending" })).status,
+    200,
+  );
+  const mtgAuditAfterReopen = (await req("/api/directory/audit-log", "GET", chairToken)).data.logs;
+  assert.ok(mtgAuditAfterReopen.some((l) => l.action === "meeting.reopen" && l.entityId === timedId));
 });

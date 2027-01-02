@@ -554,6 +554,12 @@ export const TRANSLATIONS = {
   "meetings.toastRsvpSaved": "RSVP saved.",
   "meetings.toastSeenSaved": "Marked as seen.",
   "meetings.toastUpdated": "Meeting updated.",
+  "meetings.time": "Time",
+  "meetings.reopen": "Reopen",
+  "meetings.reopenTitle": "Reopen Meeting",
+  "meetings.reopenHint": "Moves this meeting back to Scheduled while keeping minutes and resolutions intact.",
+  "meetings.reopenReasonPlaceholder": "Why are you reopening this meeting?",
+  "meetings.toastReopened": "Meeting reopened.",
     "meetings.toastRsvp": "RSVP updated.",
 
     // Complaints
@@ -1196,6 +1202,12 @@ export const TRANSLATIONS = {
   "meetings.toastRsvpSaved": "RSVP जतन केले.",
   "meetings.toastSeenSaved": "पाहिले म्हणून नोंदवले.",
   "meetings.toastUpdated": "सभा अद्ययावत केली.",
+  "meetings.time": "वेळ",
+  "meetings.reopen": "पुन्हा सुरू करा",
+  "meetings.reopenTitle": "सभा पुन्हा सुरू करा",
+  "meetings.reopenHint": "इतिवृत्त व ठराव सुरक्षित ठेवून ही सभा पुन्हा 'नियोजित' स्थितीत आणेल.",
+  "meetings.reopenReasonPlaceholder": "सभा पुन्हा सुरू करण्याचे कारण",
+  "meetings.toastReopened": "सभा पुन्हा सुरू केली.",
     "meetings.toastRsvp": "उपस्थिती नोंद बदलली.",
 
     // Complaints

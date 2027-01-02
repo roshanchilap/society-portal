@@ -503,6 +503,7 @@ export const meetings = sqliteTable(
     title: text("title").notNull(),
     meetingType: text("meeting_type").notNull().default("agm"), // agm | sgm | committee
     meetingDate: text("meeting_date").notNull(), // YYYY-MM-DD
+    meetingTime: text("meeting_time"), // HH:MM (optional)
     location: text("location").notNull().default("Society Clubhouse"),
     status: text("status").notNull().default("scheduled"), // scheduled | completed | cancelled
     agenda: text("agenda").notNull().default(""),

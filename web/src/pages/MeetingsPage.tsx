@@ -2,6 +2,7 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  Clock,
   Eye,
   FileText,
   Lock,
@@ -9,6 +10,7 @@ import {
   MessageCircle,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   Users,
@@ -30,6 +32,7 @@ interface Meeting {
   title: string;
   meetingType: "agm" | "sgm" | "committee";
   meetingDate: string;
+  meetingTime?: string | null;
   location: string;
   status: "scheduled" | "completed" | "cancelled";
   agenda: string;
@@ -81,6 +84,7 @@ export default function MeetingsPage() {
   const [title, setTitle] = useState("");
   const [meetingType, setMeetingType] = useState<"agm" | "sgm" | "committee">("agm");
   const [meetingDate, setMeetingDate] = useState(new Date().toISOString().slice(0, 10));
+  const [meetingTime, setMeetingTime] = useState("");
   const [location, setLocation] = useState("Society Clubhouse");
   const [status, setStatus] = useState<"scheduled" | "completed" | "cancelled">("scheduled");
   const [attendeesCount, setAttendeesCount] = useState("0");
@@ -105,6 +109,22 @@ export default function MeetingsPage() {
     seen: number;
   } | null>(null);
   const [responsesLoading, setResponsesLoading] = useState(false);
+
+  const [reopenTarget, setReopenTarget] = useState<Meeting | null>(null);
+  const [reopenReason, setReopenReason] = useState("");
+  const [reopening, setReopening] = useState(false);
+
+  function formatMeetingTime(hhmm?: string | null): string {
+    if (!hhmm || !/^\d{2}:\d{2}$/.test(hhmm)) return "";
+    const [h, m] = hhmm.split(":").map(Number);
+    const dt = new Date(Date.UTC(2026, 0, 1, h, m));
+    return dt.toLocaleTimeString(lang === "mr" ? "mr-IN" : "en-IN", {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+      timeZone: "UTC",
+    });
+  }
 
   async function loadMeetings(targetPage = page) {
     const res = await apiRequest<{ meetings: Meeting[]; pagination?: PaginationMeta }>(
@@ -141,6 +161,7 @@ export default function MeetingsPage() {
     setPublishMinutesToAll(false);
     setMemberSearch("");
     setMeetingDate(new Date().toISOString().slice(0, 10));
+    setMeetingTime("");
     setLocation("Society Clubhouse");
     setStatus("scheduled");
     setAttendeesCount("0");
@@ -160,6 +181,7 @@ export default function MeetingsPage() {
     setPublishMinutesToAll(Boolean(m.publishMinutesToAll));
     setMemberSearch("");
     setMeetingDate(m.meetingDate);
+    setMeetingTime(m.meetingTime || "");
     setLocation(m.location);
     setStatus(m.status);
     setAttendeesCount(String(m.attendeesCount ?? 0));
@@ -189,6 +211,7 @@ export default function MeetingsPage() {
         title,
         meetingType,
         meetingDate,
+        meetingTime: meetingTime.trim() || null,
         location,
         status,
         attendeesCount: status === "completed" ? Number(attendeesCount || 0) : 0,
@@ -231,9 +254,24 @@ export default function MeetingsPage() {
         },
       );
       setMeetings((prev) =>
-        prev.map((item) =>
-          item.id === m.id ? { ...item, myRsvp: res.rsvpStatus, mySeenAt: res.seenAt } : item,
-        ),
+        prev.map((item) => {
+          if (item.id !== m.id) return item;
+          const prevSum = item.responseSummary ?? { attending: 0, notAttending: 0, seen: 0 };
+          const nextSum = { ...prevSum };
+          if (!item.mySeenAt) nextSum.seen += 1;
+          if (item.myRsvp !== res.rsvpStatus) {
+            if (item.myRsvp === "attending") nextSum.attending = Math.max(0, nextSum.attending - 1);
+            if (item.myRsvp === "not_attending") nextSum.notAttending = Math.max(0, nextSum.notAttending - 1);
+            if (res.rsvpStatus === "attending") nextSum.attending += 1;
+            if (res.rsvpStatus === "not_attending") nextSum.notAttending += 1;
+          }
+          return {
+            ...item,
+            myRsvp: res.rsvpStatus,
+            mySeenAt: res.seenAt,
+            ...(item.responseSummary ? { responseSummary: nextSum } : {}),
+          };
+        }),
       );
       toast.success(t("meetings.toastRsvpSaved"));
     } catch (err) {
@@ -247,11 +285,40 @@ export default function MeetingsPage() {
         method: "POST",
       });
       setMeetings((prev) =>
-        prev.map((item) => (item.id === m.id ? { ...item, mySeenAt: res.seenAt } : item)),
+        prev.map((item) => {
+          if (item.id !== m.id) return item;
+          const prevSum = item.responseSummary ?? { attending: 0, notAttending: 0, seen: 0 };
+          const nextSum = !item.mySeenAt ? { ...prevSum, seen: prevSum.seen + 1 } : prevSum;
+          return {
+            ...item,
+            mySeenAt: res.seenAt,
+            ...(item.responseSummary ? { responseSummary: nextSum } : {}),
+          };
+        }),
       );
       toast.success(t("meetings.toastSeenSaved"));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
+    }
+  }
+
+  async function handleConfirmReopen(e: FormEvent) {
+    e.preventDefault();
+    if (!reopenTarget || reopening || !reopenReason.trim()) return;
+    setReopening(true);
+    try {
+      await apiRequest(`/meetings/${reopenTarget.id}/reopen`, {
+        method: "POST",
+        body: JSON.stringify({ reason: reopenReason.trim() }),
+      });
+      toast.success(t("meetings.toastReopened"));
+      setReopenTarget(null);
+      setReopenReason("");
+      await loadMeetings();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("error.API_ERROR"));
+    } finally {
+      setReopening(false);
     }
   }
 
@@ -290,7 +357,7 @@ export default function MeetingsPage() {
     const lines = [
       `*${society?.name || "Society"} — ${m.meetingType.toUpperCase()} Meeting*`,
       `*${m.title}*`,
-      `Date: ${m.meetingDate}${m.location ? ` | Venue: ${m.location}` : ""}`,
+      `Date: ${m.meetingDate}${m.meetingTime ? ` ${formatMeetingTime(m.meetingTime)}` : ""}${m.location ? ` | Venue: ${m.location}` : ""}`,
       m.agenda ? `\n*Agenda:*\n${m.agenda}` : "",
       m.resolutions ? `\n*Resolutions:*\n${m.resolutions}` : "",
     ].filter(Boolean);
@@ -422,6 +489,12 @@ export default function MeetingsPage() {
                         <Calendar className="h-3.5 w-3.5" />
                         {m.meetingDate}
                       </span>
+                      {m.meetingTime && (
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3.5 w-3.5" />
+                          {formatMeetingTime(m.meetingTime)}
+                        </span>
+                      )}
                       {m.location && !m.minutesOnly && (
                         <span className="inline-flex items-center gap-1">
                           <MapPin className="h-3.5 w-3.5" />
@@ -468,19 +541,34 @@ export default function MeetingsPage() {
                         >
                           <Pencil className="h-4 w-4" />
                         </button>
-                        <button
-                          onClick={() => setDeleteTarget(m)}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
-                          title="Delete meeting"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {m.status === "completed" ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReopenReason("");
+                              setReopenTarget(m);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300"
+                            title={t("meetings.reopenTitle")}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            {t("meetings.reopen")}
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => setDeleteTarget(m)}
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                            title="Delete meeting"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
                 </div>
 
-                {m.canRsvp && !m.minutesOnly && (
+                {m.status === "scheduled" && m.canRsvp && !m.minutesOnly && (
                   <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
                     <button
                       type="button"
@@ -598,15 +686,26 @@ export default function MeetingsPage() {
                 <option value="committee">Managing Committee</option>
               </select>
             </div>
-            <div>
-              <label className={labelCls}>Date</label>
-              <input
-                required
-                type="date"
-                value={meetingDate}
-                onChange={(e) => setMeetingDate(e.target.value)}
-                className={inputCls}
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className={labelCls}>Date</label>
+                <input
+                  required
+                  type="date"
+                  value={meetingDate}
+                  onChange={(e) => setMeetingDate(e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>{t("meetings.time")}</label>
+                <input
+                  type="time"
+                  value={meetingTime}
+                  onChange={(e) => setMeetingTime(e.target.value)}
+                  className={inputCls}
+                />
+              </div>
             </div>
             <div>
               <label className={labelCls}>Location / Venue</label>
@@ -872,6 +971,45 @@ export default function MeetingsPage() {
         )}
       </Modal>
 
+      <Modal
+        open={Boolean(reopenTarget)}
+        onClose={() => !reopening && setReopenTarget(null)}
+        title={t("meetings.reopenTitle")}
+        subtitle={reopenTarget?.title || ""}
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleConfirmReopen} className="space-y-4">
+          <p className="text-xs text-slate-600 dark:text-slate-300">{t("meetings.reopenHint")}</p>
+          <div>
+            <label className={labelCls}>{t("common.reason")} ({t("common.required")})</label>
+            <input
+              required
+              autoFocus
+              value={reopenReason}
+              onChange={(e) => setReopenReason(e.target.value)}
+              placeholder={t("meetings.reopenReasonPlaceholder")}
+              className={inputCls}
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={reopening}
+              onClick={() => setReopenTarget(null)}
+              className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50 dark:bg-slate-800 dark:text-slate-200"
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="submit"
+              disabled={reopening}
+              className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              {t("meetings.reopen")}
+            </button>
+          </div>
+        </form>
+      </Modal>
       <ConfirmModal
         open={Boolean(deleteTarget)}
         title="Delete Meeting?"

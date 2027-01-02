@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
 import { flats, meetingInvitees, meetings, societyMembers, users } from "../db/schema";
@@ -109,6 +109,7 @@ meetingRoutes.get("/", async (c) => {
         title: meetings.title,
         meetingType: meetings.meetingType,
         meetingDate: meetings.meetingDate,
+        meetingTime: meetings.meetingTime,
         location: meetings.location,
         status: meetings.status,
         agenda: meetings.agenda,
@@ -179,6 +180,7 @@ meetingRoutes.get("/", async (c) => {
           title: m.title,
           meetingType: m.meetingType,
           meetingDate: m.meetingDate,
+          meetingTime: m.meetingTime,
           location: "",
           status: m.status,
           agenda: "",
@@ -236,6 +238,7 @@ meetingRoutes.get("/:id", async (c) => {
       title: meetings.title,
       meetingType: meetings.meetingType,
       meetingDate: meetings.meetingDate,
+      meetingTime: meetings.meetingTime,
       location: meetings.location,
       status: meetings.status,
       agenda: meetings.agenda,
@@ -284,6 +287,7 @@ meetingRoutes.get("/:id", async (c) => {
         title: m.title,
         meetingType: m.meetingType,
         meetingDate: m.meetingDate,
+        meetingTime: m.meetingTime,
         location: "",
         status: m.status,
         agenda: "",
@@ -334,6 +338,7 @@ meetingRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
     title?: string;
     meetingType?: "agm" | "sgm" | "committee";
     meetingDate?: string;
+    meetingTime?: string | null;
     location?: string;
     status?: "scheduled" | "completed" | "cancelled";
     agenda?: string;
@@ -350,6 +355,14 @@ meetingRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
   const meetingDate = body.meetingDate?.trim();
   if (!title || !meetingDate) {
     return c.json({ error: "BAD_REQUEST", message: "title and meetingDate are required" }, 400);
+  }
+  let meetingTime: string | null = null;
+  if (body.meetingTime !== undefined && body.meetingTime !== null && String(body.meetingTime).trim() !== "") {
+    const trimmedTime = String(body.meetingTime).trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(trimmedTime)) {
+      return c.json({ error: "BAD_REQUEST", message: "meetingTime must be HH:MM (24-hour)" }, 400);
+    }
+    meetingTime = trimmedTime;
   }
 
   const meetingType = body.meetingType ?? "agm";
@@ -409,6 +422,7 @@ meetingRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
     title,
     meetingType,
     meetingDate,
+    meetingTime,
     location: body.location?.trim() || "Society Clubhouse",
     status: body.status ?? "scheduled",
     agenda: body.agenda?.trim() || "",
@@ -458,7 +472,7 @@ meetingRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
     const pushTargets = commIds.filter((uid) => uid !== auth.sub);
     const pushJob = sendPushToUsers(c.env, auth.societyId, pushTargets, {
       title: `${meetingType.toUpperCase()} Meeting: ${title}`,
-      body: `${meetingDate} · ${body.location?.trim() || "Society Clubhouse"}`,
+      body: `${meetingDate}${meetingTime ? ` · ${meetingTime}` : ""} · ${body.location?.trim() || "Society Clubhouse"}`,
       url: "/meetings",
       tag: `meeting-${id}`,
     });
@@ -471,7 +485,7 @@ meetingRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
     const pushTargets = selectedUserIds.filter((uid) => uid !== auth.sub);
     const pushJob = sendPushToUsers(c.env, auth.societyId, pushTargets, {
       title: `${meetingType.toUpperCase()} Meeting: ${title}`,
-      body: `${meetingDate} · ${body.location?.trim() || "Society Clubhouse"}`,
+      body: `${meetingDate}${meetingTime ? ` · ${meetingTime}` : ""} · ${body.location?.trim() || "Society Clubhouse"}`,
       url: "/meetings",
       tag: `meeting-${id}`,
     });
@@ -486,7 +500,7 @@ meetingRoutes.post("/", requireRole("chairman", "secretary"), async (c) => {
       auth.societyId,
       {
         title: `${meetingType.toUpperCase()} Meeting: ${title}`,
-        body: `${meetingDate} · ${body.location?.trim() || "Society Clubhouse"}`,
+        body: `${meetingDate}${meetingTime ? ` · ${meetingTime}` : ""} · ${body.location?.trim() || "Society Clubhouse"}`,
         url: "/meetings",
         tag: `meeting-${id}`,
       },
@@ -527,6 +541,7 @@ meetingRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
     title?: string;
     meetingType?: "agm" | "sgm" | "committee";
     meetingDate?: string;
+    meetingTime?: string | null;
     location?: string;
     status?: "scheduled" | "completed" | "cancelled";
     agenda?: string;
@@ -596,6 +611,17 @@ meetingRoutes.patch("/:id", requireRole("chairman", "secretary"), async (c) => {
   if (body.meetingType !== undefined) updates.meetingType = body.meetingType;
   if (body.meetingDate !== undefined && body.meetingDate.trim()) {
     updates.meetingDate = body.meetingDate.trim();
+  }
+  if (body.meetingTime !== undefined) {
+    if (body.meetingTime === null || String(body.meetingTime).trim() === "") {
+      updates.meetingTime = null;
+    } else {
+      const trimmedTime = String(body.meetingTime).trim();
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(trimmedTime)) {
+        return c.json({ error: "BAD_REQUEST", message: "meetingTime must be HH:MM (24-hour)" }, 400);
+      }
+      updates.meetingTime = trimmedTime;
+    }
   }
   if (body.location !== undefined) updates.location = body.location.trim();
   if (body.status !== undefined) updates.status = body.status;
@@ -705,12 +731,18 @@ meetingRoutes.post("/:id/rsvp", async (c) => {
 
   const db = drizzle(c.env.DB);
   const [m] = await db
-    .select({ id: meetings.id, audience: meetings.audience })
+    .select({ id: meetings.id, audience: meetings.audience, status: meetings.status })
     .from(meetings)
     .where(and(eq(meetings.societyId, auth.societyId), eq(meetings.id, id)))
     .limit(1);
   if (!m) {
     return c.json({ error: "NOT_FOUND", message: "Meeting not found" }, 404);
+  }
+  if (m.status !== "scheduled") {
+    return c.json(
+      { error: "CONFLICT", message: "RSVP is only open for scheduled meetings" },
+      409,
+    );
   }
 
   const [existingInv] = await db
@@ -758,12 +790,18 @@ meetingRoutes.post("/:id/seen", async (c) => {
   const id = c.req.param("id");
   const db = drizzle(c.env.DB);
   const [m] = await db
-    .select({ id: meetings.id, audience: meetings.audience })
+    .select({ id: meetings.id, audience: meetings.audience, status: meetings.status })
     .from(meetings)
     .where(and(eq(meetings.societyId, auth.societyId), eq(meetings.id, id)))
     .limit(1);
   if (!m) {
     return c.json({ error: "NOT_FOUND", message: "Meeting not found" }, 404);
+  }
+  if (m.status !== "scheduled") {
+    return c.json(
+      { error: "CONFLICT", message: "RSVP is only open for scheduled meetings" },
+      409,
+    );
   }
 
   const [existingInv] = await db
@@ -881,13 +919,72 @@ meetingRoutes.get("/:id/responses", async (c) => {
   });
 });
 
+meetingRoutes.post("/:id/reopen", requireRole("chairman", "secretary"), async (c) => {
+  const auth = c.get("auth");
+  const id = c.req.param("id");
+  const body = await c.req.json<{ reason?: string }>().catch(() => ({ reason: undefined }));
+  const reason = body.reason?.trim() || "";
+  if (!reason) {
+    return c.json({ error: "BAD_REQUEST", message: "Reason is required to reopen a completed meeting" }, 400);
+  }
+  const db = drizzle(c.env.DB);
+  const [existing] = await db
+    .select({ id: meetings.id, title: meetings.title, status: meetings.status })
+    .from(meetings)
+    .where(and(eq(meetings.societyId, auth.societyId), eq(meetings.id, id)))
+    .limit(1);
+  if (!existing) {
+    return c.json({ error: "NOT_FOUND", message: "Meeting not found" }, 404);
+  }
+  if (existing.status !== "completed") {
+    return c.json({ error: "CONFLICT", message: "Only completed meetings can be reopened" }, 409);
+  }
+  const [updated] = await db
+    .update(meetings)
+    .set({ status: "scheduled", updatedAt: nowIso() })
+    .where(and(eq(meetings.societyId, auth.societyId), eq(meetings.id, id), eq(meetings.status, "completed")))
+    .returning();
+  if (!updated) {
+    return c.json({ error: "CONFLICT", message: "Only completed meetings can be reopened" }, 409);
+  }
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "meeting.reopen",
+    entity: "meeting",
+    entityId: id,
+    diff: { actorRole: auth.role, title: existing.title, reason },
+  });
+  return c.json({ meeting: updated });
+});
+
 meetingRoutes.delete("/:id", requireRole("chairman", "secretary"), async (c) => {
   const auth = c.get("auth");
   const id = c.req.param("id");
   const db = drizzle(c.env.DB);
+  const [existing] = await db
+    .select({ id: meetings.id, title: meetings.title, status: meetings.status })
+    .from(meetings)
+    .where(and(eq(meetings.societyId, auth.societyId), eq(meetings.id, id)))
+    .limit(1);
+  if (!existing) {
+    return c.json({ error: "NOT_FOUND", message: "Meeting not found" }, 404);
+  }
+  if (existing.status === "completed") {
+    return c.json(
+      { error: "CONFLICT", message: "Completed meetings cannot be deleted. Reopen the meeting first if needed." },
+      409,
+    );
+  }
   const [deleted] = await db
     .delete(meetings)
-    .where(and(eq(meetings.societyId, auth.societyId), eq(meetings.id, id)))
+    .where(
+      and(
+        eq(meetings.societyId, auth.societyId),
+        eq(meetings.id, id),
+        sql`${meetings.status} != 'completed'`,
+      ),
+    )
     .returning({ id: meetings.id, title: meetings.title });
 
   if (deleted) {
