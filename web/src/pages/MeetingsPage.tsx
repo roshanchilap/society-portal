@@ -511,7 +511,7 @@ export default function MeetingsPage() {
                     <StatusBadge status={m.status} />
                   </div>
 
-                  <h3 className="line-clamp-2 break-words text-[15px] font-bold leading-snug text-slate-900 dark:text-white">
+                  <h3 className="line-clamp-2 wrap-break-word text-[15px] font-bold leading-snug text-slate-900 dark:text-white">
                     {m.title}
                   </h3>
 

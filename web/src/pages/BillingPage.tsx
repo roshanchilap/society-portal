@@ -817,7 +817,7 @@ export default function BillingPage() {
                       toast.success(t("billing.upiCopied"));
                       setTimeout(() => setCopiedUpi(false), 2000);
                     }}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 sm:min-h-0"
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 sm:min-h-0"
                   >
                     {copiedUpi ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                     {copiedUpi ? t("common.copied") : t("billing.copyUpi")}
@@ -1025,7 +1025,7 @@ export default function BillingPage() {
                           <button
                             type="button"
                             onClick={() => openPayModal(b)}
-                            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                            className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                           >
                             <CreditCard className="h-4 w-4" />
                             {t("billing.payBtn")} · {formatCurrency(due, useLangStore.getState().lang)}

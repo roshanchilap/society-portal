@@ -160,8 +160,17 @@ export default function DocumentsPage() {
   const [tenantName, setTenantName] = useState("");
   const [tenure, setTenure] = useState("");
   const [parkingSlot, setParkingSlot] = useState("");
+  const [vehicleNo, setVehicleNo] = useState("");
+  const [vehicleType, setVehicleType] = useState("");
+  const [shareCertNo, setShareCertNo] = useState("");
+  const [statementPeriod, setStatementPeriod] = useState("");
   const [customBody, setCustomBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const looksEnglishOnly = (val: string) => {
+    const trimmed = val.trim();
+    return trimmed.length >= 3 && /[A-Za-z]{3,}/.test(trimmed) && !/[\u0900-\u097F]/.test(trimmed);
+  };
 
   // Review / Approve / Reject / Cancel modals
   const [reviewTarget, setReviewTarget] = useState<DocRequestRow | null>(null);
@@ -301,7 +310,17 @@ export default function DocumentsPage() {
         if (tenantName.trim()) details.tenantName = tenantName.trim();
         if (tenure.trim()) details.tenure = tenure.trim();
       }
-      if (docType === "parking_allotment" && parkingSlot.trim()) details.parkingSlot = parkingSlot.trim();
+      if (docType === "parking_allotment") {
+        if (parkingSlot.trim()) details.parkingSlot = parkingSlot.trim();
+        if (vehicleNo.trim()) details.vehicleNo = vehicleNo.trim();
+        if (vehicleType.trim()) details.vehicleType = vehicleType.trim();
+      }
+      if (docType === "share_certificate_copy" && shareCertNo.trim()) {
+        details.shareCertNo = shareCertNo.trim();
+      }
+      if (docType === "maintenance_statement" && statementPeriod.trim()) {
+        details.statementPeriod = statementPeriod.trim();
+      }
       if ((docType === "general" || docType === "other") && customBody.trim()) {
         details.customBody = customBody.trim();
       }
@@ -324,6 +343,10 @@ export default function DocumentsPage() {
       setTenantName("");
       setTenure("");
       setParkingSlot("");
+      setVehicleNo("");
+      setVehicleType("");
+      setShareCertNo("");
+      setStatementPeriod("");
       setCustomBody("");
       setPage(1);
       await loadRequests(1, filter);
@@ -933,6 +956,17 @@ export default function DocumentsPage() {
             </div>
           </div>
 
+          {reqLang === "mr" && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+              <p className="font-semibold">
+                तुम्ही मराठी पत्र निवडले आहे — कृपया कारण, नावे व इतर तपशील मराठीत (देवनागरीत) टाइप करा.
+              </p>
+              <p className="mt-0.5 text-[11px] opacity-90">
+                You selected a Marathi letter — please enter reason, names, and text in Marathi so the printed letterhead reads cleanly in Marathi.
+              </p>
+            </div>
+          )}
+
           {isCommittee && (
             <div>
               <label className={labelCls}>Flat (Optional for general letters)</label>
@@ -949,11 +983,17 @@ export default function DocumentsPage() {
 
           {docType === "noc_loan" && (
             <div>
-              <label className={labelCls}>Bank / Financial Institution Name</label>
+              <label className={labelCls}>
+                {reqLang === "mr" ? "बँक / वित्तीय संस्थेचे नाव (मराठीत)" : "Bank / Financial Institution Name"}
+              </label>
               <input
                 value={bankName}
                 onChange={(e) => setBankName(e.target.value)}
-                placeholder="e.g. State Bank of India, Panvel Branch"
+                placeholder={
+                  reqLang === "mr"
+                    ? "उदा. स्टेट बँक ऑफ इंडिया, पनवेल शाखा"
+                    : "e.g. State Bank of India, Panvel Branch"
+                }
                 className={inputCls}
               />
             </div>
@@ -961,11 +1001,13 @@ export default function DocumentsPage() {
 
           {docType === "noc_sale" && (
             <div>
-              <label className={labelCls}>Buyer / Transferee Name</label>
+              <label className={labelCls}>
+                {reqLang === "mr" ? "खरेदीदाराचे पूर्ण नाव (मराठीत)" : "Buyer / Transferee Name"}
+              </label>
               <input
                 value={buyerName}
                 onChange={(e) => setBuyerName(e.target.value)}
-                placeholder="Full name of buyer"
+                placeholder={reqLang === "mr" ? "उदा. राजेश पाटील" : "Full name of buyer"}
                 className={inputCls}
               />
             </div>
@@ -974,60 +1016,155 @@ export default function DocumentsPage() {
           {docType === "noc_rent" && (
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className={labelCls}>Tenant / Licensee Name</label>
+                <label className={labelCls}>
+                  {reqLang === "mr" ? "भाडेकरूचे पूर्ण नाव (मराठीत)" : "Tenant / Licensee Name"}
+                </label>
                 <input
                   value={tenantName}
                   onChange={(e) => setTenantName(e.target.value)}
-                  placeholder="Tenant full name"
+                  placeholder={reqLang === "mr" ? "उदा. अमित देशमुख" : "Tenant full name"}
                   className={inputCls}
                 />
               </div>
               <div>
-                <label className={labelCls}>Agreement Period</label>
+                <label className={labelCls}>
+                  {reqLang === "mr" ? "करार कालावधी (मराठीत)" : "Agreement Period"}
+                </label>
                 <input
                   value={tenure}
                   onChange={(e) => setTenure(e.target.value)}
-                  placeholder="e.g. 11 months (Feb–Dec 2027)"
+                  placeholder={
+                    reqLang === "mr"
+                      ? "उदा. ११ महिने (फेब्रु–डिसें २०२७)"
+                      : "e.g. 11 months (Feb–Dec 2027)"
+                  }
                   className={inputCls}
                 />
               </div>
             </div>
           )}
 
-          {docType === "parking_allotment" && (
+          {docType === "share_certificate_copy" && (
             <div>
-              <label className={labelCls}>Parking Slot No.</label>
+              <label className={labelCls}>
+                {reqLang === "mr" ? "शेअर प्रमाणपत्र क्र. (ऐच्छिक)" : "Share Certificate No. (Optional)"}
+              </label>
               <input
-                value={parkingSlot}
-                onChange={(e) => setParkingSlot(e.target.value)}
-                placeholder="e.g. P-12"
+                value={shareCertNo}
+                onChange={(e) => setShareCertNo(e.target.value)}
+                placeholder={reqLang === "mr" ? "उदा. १०४" : "e.g. 104"}
+                className={inputCls}
+              />
+            </div>
+          )}
+
+          {docType === "parking_allotment" && (
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className={labelCls}>
+                  {reqLang === "mr" ? "पार्किंग स्लॉट क्र." : "Parking Slot No."}
+                </label>
+                <input
+                  value={parkingSlot}
+                  onChange={(e) => setParkingSlot(e.target.value)}
+                  placeholder={reqLang === "mr" ? "उदा. P-१२" : "e.g. P-12"}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>
+                  {reqLang === "mr" ? "वाहन प्रकार" : "Vehicle Type"}
+                </label>
+                <select
+                  value={vehicleType}
+                  onChange={(e) => setVehicleType(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="">{reqLang === "mr" ? "निवडा (ऐच्छिक)" : "Select (optional)"}</option>
+                  <option value={reqLang === "mr" ? "दुचाकी" : "Two-wheeler"}>
+                    {reqLang === "mr" ? "दुचाकी" : "Two-wheeler"}
+                  </option>
+                  <option value={reqLang === "mr" ? "चारचाकी" : "Four-wheeler"}>
+                    {reqLang === "mr" ? "चारचाकी" : "Four-wheeler"}
+                  </option>
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>
+                  {reqLang === "mr" ? "वाहन क्र. (ऐच्छिक)" : "Vehicle No. (Optional)"}
+                </label>
+                <input
+                  value={vehicleNo}
+                  onChange={(e) => setVehicleNo(e.target.value)}
+                  placeholder="MH 46 AB 1234"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+          )}
+
+          {docType === "maintenance_statement" && (
+            <div>
+              <label className={labelCls}>
+                {reqLang === "mr" ? "विवरण कालावधी (मराठीत, ऐच्छिक)" : "Statement Period (Optional)"}
+              </label>
+              <input
+                value={statementPeriod}
+                onChange={(e) => setStatementPeriod(e.target.value)}
+                placeholder={
+                  reqLang === "mr" ? "उदा. एप्रिल २०२६ ते डिसेंबर २०२६" : "e.g. Apr 2026 – Dec 2026"
+                }
                 className={inputCls}
               />
             </div>
           )}
 
           <div>
-            <label className={labelCls}>Reason / Purpose *</label>
+            <label className={labelCls}>
+              {reqLang === "mr" ? "कारण / उद्देश (कृपया मराठीत लिहा) *" : "Reason / Purpose *"}
+            </label>
             <textarea
               required
               rows={2}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="e.g. Required for home loan processing / passport verification"
+              placeholder={
+                reqLang === "mr"
+                  ? "उदा. गृहकर्ज प्रक्रियेसाठी / पासपोर्ट पडताळणीसाठी / बँक केवायसीसाठी"
+                  : "e.g. Required for home loan processing / passport verification"
+              }
               className={inputCls}
             />
+            {reqLang === "mr" && looksEnglishOnly(reason) && (
+              <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                हे इंग्रजीत लिहिलेले दिसत आहे — मराठी पत्रासाठी कृपया कारण मराठीत (देवनागरीत) टाइप करा.
+              </p>
+            )}
           </div>
 
           {(docType === "general" || docType === "other") && (
             <div>
-              <label className={labelCls}>Suggested Letter Text (Optional)</label>
+              <label className={labelCls}>
+                {reqLang === "mr"
+                  ? "पत्राचा मजकूर (कृपया मराठीत लिहा, ऐच्छिक)"
+                  : "Suggested Letter Text (Optional)"}
+              </label>
               <textarea
                 rows={4}
                 value={customBody}
                 onChange={(e) => setCustomBody(e.target.value)}
-                placeholder="Enter exact body text (Secretary/Chairman can edit before issuing)"
+                placeholder={
+                  reqLang === "mr"
+                    ? "पत्राचा अचूक मजकूर मराठीत लिहा (सचिव/अध्यक्ष जारी करण्यापूर्वी सुधारू शकतात)"
+                    : "Enter exact body text (Secretary/Chairman can edit before issuing)"
+                }
                 className={inputCls}
               />
+              {reqLang === "mr" && looksEnglishOnly(customBody) && (
+                <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                  पत्राचा मजकूर इंग्रजीत दिसत आहे — मराठी पत्रासाठी कृपया तो मराठीत लिहा.
+                </p>
+              )}
             </div>
           )}
 
@@ -1088,13 +1225,25 @@ export default function DocumentsPage() {
           </div>
           {reviewTarget && (reviewTarget.docType === "general" || reviewTarget.docType === "other") && (
             <div>
-              <label className={labelCls}>Letter Body Text</label>
+              <label className={labelCls}>
+                {reviewTarget.language === "mr"
+                  ? "पत्राचा मजकूर (मराठीत लिहा)"
+                  : "Letter Body Text"}
+              </label>
               <textarea
                 rows={5}
                 value={reviewCustomBody}
                 onChange={(e) => setReviewCustomBody(e.target.value)}
+                placeholder={
+                  reviewTarget.language === "mr" ? "मराठी पत्राचा मजकूर मराठीत टाइप करा" : undefined
+                }
                 className={inputCls}
               />
+              {reviewTarget.language === "mr" && looksEnglishOnly(reviewCustomBody) && (
+                <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                  हे इंग्रजीत लिहिलेले दिसत आहे — कृपया मराठी पत्रासाठी मजकूर मराठीत टाइप करा.
+                </p>
+              )}
             </div>
           )}
           <div className="flex justify-end gap-2">
@@ -1159,22 +1308,43 @@ export default function DocumentsPage() {
                 required
                 value={duesOverrideReason}
                 onChange={(e) => setDuesOverrideReason(e.target.value)}
-                placeholder="e.g. Dues will be cleared at bank disbursement / sale closing"
+                placeholder={
+                  approveTarget?.language === "mr"
+                    ? "उदा. बँक वितरणाच्या वेळी थकबाकी जमा केली जाईल (मराठीत लिहा)"
+                    : "e.g. Dues will be cleared at bank disbursement / sale closing"
+                }
                 className={inputCls}
               />
+              {approveTarget?.language === "mr" && looksEnglishOnly(duesOverrideReason) && (
+                <p className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                  अपवाद कारण इंग्रजीत दिसत आहे — मराठी पत्रावर तेच छापले जाईल, कृपया मराठीत टाइप करा.
+                </p>
+              )}
             </div>
           )}
 
           {approveTarget &&
             (approveTarget.docType === "general" || approveTarget.docType === "other") && (
               <div>
-                <label className={labelCls}>Final Letter Body</label>
+                <label className={labelCls}>
+                  {approveTarget.language === "mr"
+                    ? "अंतिम पत्राचा मजकूर (मराठीत)"
+                    : "Final Letter Body"}
+                </label>
                 <textarea
                   rows={5}
                   value={approveCustomBody}
                   onChange={(e) => setApproveCustomBody(e.target.value)}
+                  placeholder={
+                    approveTarget.language === "mr" ? "मराठी पत्राचा अंतिम मजकूर मराठीत लिहा" : undefined
+                  }
                   className={inputCls}
                 />
+                {approveTarget.language === "mr" && looksEnglishOnly(approveCustomBody) && (
+                  <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                    हे इंग्रजीत दिसत आहे — मराठी पत्रासाठी कृपया मजकूर मराठीत टाइप करा.
+                  </p>
+                )}
               </div>
             )}
 
