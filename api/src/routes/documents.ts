@@ -554,12 +554,17 @@ documentRoutes.get("/", async (c) => {
     .limit(limit)
     .offset(offset);
 
-  const sanitized = rows.map((r) => ({
-    ...r,
-    // Never expose raw PDF key on cancelled letters to any role (including committee)
-    pdfKey: r.status === "cancelled" ? null : r.pdfKey,
-    letterSnapshotJson: sanitizeSnapshotForRole(r.letterSnapshotJson, isCommittee),
-  }));
+  const sanitized = await Promise.all(
+    rows.map(async (r) => ({
+      ...r,
+      // Lazily expose canonical snapshot SHA-256 for pre-0031 legacy letters (hash from RAW snapshot before role sanitization)
+      snapshotSha256:
+        r.snapshotSha256 || (r.letterSnapshotJson ? await sha256HexString(r.letterSnapshotJson) : null),
+      // Never expose raw PDF key on cancelled letters to any role (including committee)
+      pdfKey: r.status === "cancelled" ? null : r.pdfKey,
+      letterSnapshotJson: sanitizeSnapshotForRole(r.letterSnapshotJson, isCommittee),
+    })),
+  );
 
   return c.json({
     requests: sanitized,
@@ -639,9 +644,13 @@ documentRoutes.get("/:id", async (c) => {
       ? await computeFlatDuesPaise(db, auth.societyId, row.flatId)
       : null;
 
+  const canonicalSnapshotSha256 =
+    row.snapshotSha256 || (row.letterSnapshotJson ? await sha256HexString(row.letterSnapshotJson) : null);
+
   return c.json({
     request: {
       ...row,
+      snapshotSha256: canonicalSnapshotSha256,
       // Never expose raw PDF key on cancelled letters to any role (including committee)
       pdfKey: row.status === "cancelled" ? null : row.pdfKey,
       letterSnapshotJson: sanitizeSnapshotForRole(row.letterSnapshotJson, isCommittee),
@@ -1467,6 +1476,8 @@ documentRoutes.post("/admin/backfill-legacy-hashes", requireRole("chairman"), as
     .select({
       id: documentRequests.id,
       referenceNo: documentRequests.referenceNo,
+      letterSnapshotJson: documentRequests.letterSnapshotJson,
+      snapshotSha256: documentRequests.snapshotSha256,
       pdfKey: documentRequests.pdfKey,
       pdfSha256: documentRequests.pdfSha256,
       pdfPageCount: documentRequests.pdfPageCount,
@@ -1478,7 +1489,7 @@ documentRoutes.post("/admin/backfill-legacy-hashes", requireRole("chairman"), as
       and(
         eq(documentRequests.societyId, auth.societyId),
         sql`${documentRequests.pdfKey} IS NOT NULL`,
-        sql`(${documentRequests.pdfSha256} IS NULL OR ${documentRequests.pdfIntegrityStatus} IS NULL OR ${documentRequests.verifyToken} IS NULL)`,
+        sql`(${documentRequests.pdfSha256} IS NULL OR ${documentRequests.snapshotSha256} IS NULL OR ${documentRequests.pdfIntegrityStatus} IS NULL OR ${documentRequests.verifyToken} IS NULL)`,
       ),
     )
     .limit(100);
@@ -1513,6 +1524,8 @@ documentRoutes.post("/admin/backfill-legacy-hashes", requireRole("chairman"), as
     const buf = await obj.arrayBuffer();
     const bytes = new Uint8Array(buf);
     const sha256 = row.pdfSha256 || (await sha256HexBytes(buf));
+    const snapSha256 =
+      row.snapshotSha256 || (row.letterSnapshotJson ? await sha256HexString(row.letterSnapshotJson) : null);
     const pageCount = row.pdfPageCount || countPdfPagesHeuristic(bytes) || 1;
     const verifyToken = row.verifyToken || newVerifyToken();
     const nextIntegrity =
@@ -1523,6 +1536,7 @@ documentRoutes.post("/admin/backfill-legacy-hashes", requireRole("chairman"), as
       .update(documentRequests)
       .set({
         pdfSha256: sha256,
+        ...(snapSha256 ? { snapshotSha256: snapSha256 } : {}),
         pdfPageCount: pageCount,
         pdfIntegrityStatus: nextIntegrity,
         ...(legacyAt ? { legacyVerifiedAt: legacyAt } : {}),

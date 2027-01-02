@@ -1453,13 +1453,19 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   const nowStr = new Date().toISOString();
   const [ownerARow] = sqlite.prepare(`SELECT id FROM users WHERE mobile = '9000000003'`).all();
   const legacyUserId = ownerARow?.id || sqlite.prepare(`SELECT user_id AS id FROM society_members WHERE society_id = ? LIMIT 1`).get(socId).id;
+  const legacySnap = JSON.stringify({ referenceNo: "SP/2026/901", heading: "Legacy", paragraphs: ["Old letter"] });
   sqlite
     .prepare(
-      `INSERT INTO document_requests (id, society_id, requested_by, doc_type, language, reason, details_json, status, reference_no, pdf_key, pdf_version, created_at, updated_at)
-       VALUES (?, ?, ?, 'residence_proof', 'en', 'Legacy ok', '{}', 'issued', 'SP/2026/901', ?, 1, ?, ?),
-              (?, ?, ?, 'residence_proof', 'en', 'Legacy missing', '{}', 'issued', 'SP/2026/902', ?, 1, ?, ?)`,
+      `INSERT INTO document_requests (id, society_id, requested_by, doc_type, language, reason, details_json, status, reference_no, letter_snapshot_json, pdf_key, pdf_version, created_at, updated_at)
+       VALUES (?, ?, ?, 'residence_proof', 'en', 'Legacy ok', '{}', 'issued', 'SP/2026/901', ?, ?, 1, ?, ?),
+              (?, ?, ?, 'residence_proof', 'en', 'Legacy missing', '{}', 'issued', 'SP/2026/902', NULL, ?, 1, ?, ?)`,
     )
-    .run(legacyOkId, socId, legacyUserId, legacyOkKey, nowStr, nowStr, legacyMissId, socId, legacyUserId, legacyMissKey, nowStr, nowStr);
+    .run(legacyOkId, socId, legacyUserId, legacySnap, legacyOkKey, nowStr, nowStr, legacyMissId, socId, legacyUserId, legacyMissKey, nowStr, nowStr);
+
+  // Lazy snapshotSha256 computation works even BEFORE backfill runs
+  const legacyPreGet = await req(`/api/documents/${legacyOkId}`, "GET", chairToken);
+  assert.equal(legacyPreGet.status, 200);
+  assert.ok(legacyPreGet.data.request.snapshotSha256, "GET must lazily compute snapshotSha256 for legacy letter");
 
   assert.equal((await req("/api/documents/admin/backfill-legacy-hashes", "POST", secToken)).status, 403);
   const bfRes = await req("/api/documents/admin/backfill-legacy-hashes", "POST", chairToken);
@@ -1469,7 +1475,30 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   const legacyOkAfter = await req(`/api/documents/${legacyOkId}`, "GET", chairToken);
   assert.equal(legacyOkAfter.data.request.pdfIntegrityStatus, "legacy_verified");
   assert.ok(legacyOkAfter.data.request.pdfSha256);
+  assert.ok(legacyOkAfter.data.request.snapshotSha256);
   assert.ok(legacyOkAfter.data.request.verifyToken);
+
+  // Regenerating legacy letter with backfilled snapshotSha256 + embedded marker succeeds (v2)
+  const legacyRegenPdf = new TextEncoder().encode(
+    `%PDF-1.4\n1 0 obj<< /Type /Page >>endobj\n2 0 obj<< /Subject (REF:SP/2026/901|SNAP:${legacyOkAfter.data.request.snapshotSha256}) >>endobj\n%%EOF\n`,
+  );
+  const legacyRegenRes = await uploadForm(
+    `/api/documents/${legacyOkId}/upload-pdf`,
+    chairToken,
+    makePdfForm(
+      {
+        regenerate: "1",
+        reason: "Add QR to legacy letter",
+        referenceNo: "SP/2026/901",
+        snapshotSha256: legacyOkAfter.data.request.snapshotSha256,
+      },
+      legacyRegenPdf,
+    ),
+  );
+  assert.equal(legacyRegenRes.status, 200);
+  const legacyRegenJson = await legacyRegenRes.json();
+  assert.equal(legacyRegenJson.pdfVersion, 2);
+  assert.equal(legacyRegenJson.pdfIntegrityStatus, "verified");
   const legacyMissDl = await req(`/api/documents/${legacyMissId}/download`, "GET", chairToken);
   assert.equal(legacyMissDl.status, 409);
   assert.equal(legacyMissDl.data.error, "PDF_MISSING");

@@ -501,11 +501,26 @@ export default function DocumentsPage() {
     if (!row.letterSnapshotJson) return;
     setBusyId(row.id);
     try {
-      const snapshot = JSON.parse(row.letterSnapshotJson) as LetterSnapshot;
-      const res = await flattenAndUploadPdf(row.id, snapshot, {
+      let activeRow = row;
+      // For pre-0031/0033 legacy letters missing snapshotSha256 or verifyToken, backfill automatically for Chairman
+      if (role === "chairman" && (!activeRow.snapshotSha256 || !activeRow.verifyToken)) {
+        try {
+          await apiRequest("/documents/admin/backfill-legacy-hashes", { method: "POST" });
+        } catch {
+          // Proceed to refetch single row (GET computes snapshotSha256 lazily even if R2 object is missing)
+        }
+        const refreshed = await apiRequest<{ request: DocRequestRow }>(`/documents/${row.id}`);
+        if (refreshed?.request) activeRow = refreshed.request;
+      }
+      const snapshotJson = activeRow.letterSnapshotJson || row.letterSnapshotJson;
+      const snapshot = JSON.parse(snapshotJson) as LetterSnapshot;
+      if (!snapshot.referenceNo && (activeRow.referenceNo || activeRow.reservedRefNo)) {
+        snapshot.referenceNo = (activeRow.referenceNo || activeRow.reservedRefNo)!;
+      }
+      const res = await flattenAndUploadPdf(activeRow.id, snapshot, {
         ...opts,
-        snapshotSha256: row.snapshotSha256 ?? null,
-        verifyToken: row.verifyToken ?? snapshot.verifyToken ?? null,
+        snapshotSha256: activeRow.snapshotSha256 ?? null,
+        verifyToken: activeRow.verifyToken ?? snapshot.verifyToken ?? null,
       });
       if (res.ok) {
         toast.success(opts?.regenerate ? "PDF regenerated as new version" : "PDF generated & saved to society storage");
@@ -515,6 +530,8 @@ export default function DocumentsPage() {
       } else {
         toast.error(res.error || "PDF generation failed — use Print / Save PDF instead");
       }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "PDF generation failed — use Print / Save PDF instead");
     } finally {
       setBusyId(null);
     }
@@ -528,7 +545,11 @@ export default function DocumentsPage() {
 
   const hasLegacyPending =
     role === "chairman" &&
-    requests.some((r) => Boolean(r.pdfKey) && (!r.pdfSha256 || !r.pdfIntegrityStatus || !r.verifyToken));
+    requests.some(
+      (r) =>
+        Boolean(r.pdfKey) &&
+        (!r.pdfSha256 || !r.snapshotSha256 || !r.pdfIntegrityStatus || !r.verifyToken),
+    );
 
   const legacyNeedsQrRows =
     role === "chairman"
