@@ -5,7 +5,10 @@ import {
   auditLog,
   bills,
   complaints,
+  documentRequests,
   flats,
+  meetingInvitees,
+  meetings,
   noticeInvitees,
   noticeReads,
   notices,
@@ -1307,7 +1310,7 @@ directoryRoutes.get("/notifications", async (c) => {
   const items: Array<{
     id: string;
     refId?: string;
-    type: "notice" | "payment" | "complaint" | "bill";
+    type: "notice" | "payment" | "complaint" | "bill" | "meeting" | "document";
     title: string;
     subtitle: string;
     to: string;
@@ -1417,10 +1420,180 @@ directoryRoutes.get("/notifications", async (c) => {
     }
   }
 
+  // Resident's own complaint status updates (in_progress / resolved / closed)
+  const myUpdatedComplaints = await db
+    .select({
+      id: complaints.id,
+      title: complaints.title,
+      status: complaints.status,
+      updatedAt: complaints.updatedAt,
+    })
+    .from(complaints)
+    .where(
+      and(
+        eq(complaints.societyId, auth.societyId),
+        eq(complaints.createdBy, auth.sub),
+        sql`${complaints.status} != 'open'`,
+      ),
+    )
+    .orderBy(desc(complaints.updatedAt))
+    .limit(5);
+
+  for (const comp of myUpdatedComplaints) {
+    items.push({
+      id: `comp-upd-${comp.id}-${comp.status}`,
+      type: "complaint",
+      title: comp.title,
+      subtitle: `Complaint ${comp.status.replace("_", " ")}`,
+      to: "/complaints",
+      unread: true,
+      createdAt: comp.updatedAt,
+    });
+  }
+
+  // Meetings filtered strictly by audience (tenants never see meetings)
+  if (auth.role !== "tenant") {
+    const [recentMeetings, myMeetingInvRows] = await Promise.all([
+      db
+        .select({
+          id: meetings.id,
+          title: meetings.title,
+          meetingType: meetings.meetingType,
+          meetingDate: meetings.meetingDate,
+          meetingTime: meetings.meetingTime,
+          status: meetings.status,
+          audience: meetings.audience,
+          createdBy: meetings.createdBy,
+          createdAt: meetings.createdAt,
+        })
+        .from(meetings)
+        .where(
+          and(
+            eq(meetings.societyId, auth.societyId),
+            sql`${meetings.status} != 'cancelled'`,
+          ),
+        )
+        .orderBy(desc(meetings.createdAt))
+        .limit(15),
+      db
+        .select({ meetingId: meetingInvitees.meetingId, seenAt: meetingInvitees.seenAt })
+        .from(meetingInvitees)
+        .where(and(eq(meetingInvitees.societyId, auth.societyId), eq(meetingInvitees.userId, auth.sub))),
+    ]);
+    const myMeetingInvSet = new Set(myMeetingInvRows.map((r) => r.meetingId));
+    const seenMeetingSet = new Set(myMeetingInvRows.filter((r) => r.seenAt).map((r) => r.meetingId));
+    const visibleMeetings = recentMeetings
+      .filter((m) => {
+        if (m.audience === "all") return true;
+        if (m.audience === "committee") return NOTICE_COMMITTEE_ROLES.includes(auth.role);
+        return (
+          myMeetingInvSet.has(m.id) ||
+          m.createdBy === auth.sub ||
+          auth.role === "chairman" ||
+          auth.role === "secretary"
+        );
+      })
+      .slice(0, 5);
+
+    for (const m of visibleMeetings) {
+      items.push({
+        id: `meeting-${m.id}`,
+        refId: m.id,
+        type: "meeting",
+        title: m.title,
+        subtitle: `${m.meetingType.toUpperCase()} · ${m.meetingDate}${m.meetingTime ? ` ${m.meetingTime}` : ""}`,
+        to: "/meetings",
+        unread: !seenMeetingSet.has(m.id) && m.createdBy !== auth.sub,
+        createdAt: m.createdAt,
+      });
+    }
+  }
+
+  // Document requests: committee sees pending/reviewed (+ approved awaiting PDF for chairman)
+  if (auth.role === "chairman" || auth.role === "secretary" || auth.role === "treasurer") {
+    const docStatuses =
+      auth.role === "chairman" ? ["pending_review", "reviewed", "approved"] : ["pending_review", "reviewed"];
+    const pendingDocs = await db
+      .select({
+        id: documentRequests.id,
+        docType: documentRequests.docType,
+        status: documentRequests.status,
+        referenceNo: documentRequests.referenceNo,
+        reservedRefNo: documentRequests.reservedRefNo,
+        flatNo: flats.flatNo,
+        updatedAt: documentRequests.updatedAt,
+      })
+      .from(documentRequests)
+      .leftJoin(flats, eq(documentRequests.flatId, flats.id))
+      .where(
+        and(
+          eq(documentRequests.societyId, auth.societyId),
+          inArray(documentRequests.status, docStatuses),
+          sql`${documentRequests.requestedBy} != ${auth.sub}`,
+        ),
+      )
+      .orderBy(desc(documentRequests.updatedAt))
+      .limit(5);
+
+    for (const d of pendingDocs) {
+      const statusLabel =
+        d.status === "pending_review"
+          ? "Pending review"
+          : d.status === "reviewed"
+            ? "Ready for approval"
+            : "Approved (PDF pending)";
+      items.push({
+        id: `doc-q-${d.id}-${d.status}`,
+        refId: d.id,
+        type: "document",
+        title: `Doc request: ${d.docType.replace(/_/g, " ")}${d.flatNo ? ` · Flat ${d.flatNo}` : ""}`,
+        subtitle: statusLabel,
+        to: "/documents",
+        unread: true,
+        createdAt: d.updatedAt,
+      });
+    }
+  }
+
+  // Requester's own document request updates
+  const myDocs = await db
+    .select({
+      id: documentRequests.id,
+      docType: documentRequests.docType,
+      status: documentRequests.status,
+      referenceNo: documentRequests.referenceNo,
+      reservedRefNo: documentRequests.reservedRefNo,
+      updatedAt: documentRequests.updatedAt,
+    })
+    .from(documentRequests)
+    .where(
+      and(
+        eq(documentRequests.societyId, auth.societyId),
+        eq(documentRequests.requestedBy, auth.sub),
+        inArray(documentRequests.status, ["reviewed", "approved", "issued", "rejected", "cancelled"]),
+      ),
+    )
+    .orderBy(desc(documentRequests.updatedAt))
+    .limit(5);
+
+  for (const d of myDocs) {
+    const ref = d.referenceNo || d.reservedRefNo;
+    items.push({
+      id: `doc-my-${d.id}-${d.status}`,
+      refId: d.id,
+      type: "document",
+      title: `Your letter: ${d.docType.replace(/_/g, " ")}`,
+      subtitle: `${d.status.replace(/_/g, " ")}${ref ? ` · ${ref}` : ""}`,
+      to: "/documents",
+      unread: d.status === "approved" || d.status === "issued" || d.status === "rejected" || d.status === "cancelled",
+      createdAt: d.updatedAt,
+    });
+  }
+
   items.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
   const unreadCount = items.filter((i) => i.unread).length;
 
-  return c.json({ items: items.slice(0, 15), unreadCount });
+  return c.json({ items: items.slice(0, 20), unreadCount });
 });
 
 directoryRoutes.post("/notifications/mark-read", async (c) => {

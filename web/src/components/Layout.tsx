@@ -33,7 +33,7 @@ import ToastContainer from "./ToastContainer";
 interface NotificationItem {
   id: string;
   refId?: string;
-  type: "notice" | "payment" | "complaint" | "bill";
+  type: "notice" | "payment" | "complaint" | "bill" | "meeting" | "document";
   title: string;
   subtitle: string;
   to: string;

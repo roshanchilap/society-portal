@@ -126,6 +126,14 @@ export default function CommitteePage() {
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditPrintLogs, setAuditPrintLogs] = useState<typeof auditLogs | null>(null);
   useScrollLock(Boolean(auditPrintLogs));
+  useEffect(() => {
+    if (!auditPrintLogs) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAuditPrintLogs(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [auditPrintLogs]);
 
   async function loadAuditPage(targetPage: number) {
     setAuditLoading(true);

@@ -102,6 +102,13 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
       return {
         body: entry.body,
         customMetadata: entry.customMetadata,
+        async arrayBuffer() {
+          if (entry.body instanceof ArrayBuffer) return entry.body;
+          if (ArrayBuffer.isView(entry.body)) {
+            return entry.body.buffer.slice(entry.body.byteOffset, entry.body.byteOffset + entry.body.byteLength);
+          }
+          return await new Response(entry.body).arrayBuffer();
+        },
         writeHttpMetadata(h) {
           if (entry.httpMetadata?.contentType) h.set("Content-Type", entry.httpMetadata.contentType);
         },
@@ -1209,19 +1216,47 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   const reopenedComm = await req(`/api/meetings/${commMtgId}`, "GET", chairToken);
   assert.equal(reopenedComm.data.meeting.publishMinutesToAll, false);
 
-  // 11. Issued PDF immutable lock, mandatory ref+hash binding, R2-first verification, atomic concurrency & cancelled raw PDF blocked
-  const pdfBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj<< /Type /Page >>endobj\n%%EOF\n");
-  const makePdfForm = (extra = {}) => {
+  // 11. Issued PDF immutable lock, mandatory ref+hash+marker binding, R2-first verification, atomic concurrency & cancelled raw PDF blocked
+  const tDocRef = tenantApprove.data.request.reservedRefNo;
+  const tDocHash = tenantApprove.data.request.snapshotSha256;
+  const tDocVerifyToken = tenantApprove.data.request.verifyToken;
+  assert.ok(tDocVerifyToken && tDocVerifyToken.length >= 24, "approve must generate verifyToken");
+
+  const pdfBytesRaw = new TextEncoder().encode("%PDF-1.4\n1 0 obj<< /Type /Page >>endobj\n%%EOF\n");
+  const pdfBytes = new TextEncoder().encode(
+    `%PDF-1.4\n1 0 obj<< /Type /Page >>endobj\n2 0 obj<< /Subject (REF:${tDocRef}|SNAP:${tDocHash}) >>endobj\n%%EOF\n`,
+  );
+  const makePdfForm = (extra = {}, customBytes = pdfBytes) => {
     const f = new FormData();
-    f.append("file", new File([pdfBytes], "letter.pdf", { type: "application/pdf" }));
+    f.append("file", new File([customBytes], "letter.pdf", { type: "application/pdf" }));
     for (const [k, v] of Object.entries(extra)) f.append(k, String(v));
     return f;
   };
   const uploadForm = (path, token, form) =>
     app.request(path, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form }, env);
 
-  const tDocRef = tenantApprove.data.request.reservedRefNo;
-  const tDocHash = tenantApprove.data.request.snapshotSha256;
+  // Secretary cannot upload official PDF for chairman-approved letter -> 403
+  assert.equal(
+    (
+      await uploadForm(
+        `/api/documents/${tenantDoc.data.request.id}/upload-pdf`,
+        secToken,
+        makePdfForm({ referenceNo: tDocRef, snapshotSha256: tDocHash }),
+      )
+    ).status,
+    403,
+  );
+  // PDF missing embedded verification marker -> 400
+  assert.equal(
+    (
+      await uploadForm(
+        `/api/documents/${tenantDoc.data.request.id}/upload-pdf`,
+        chairToken,
+        makePdfForm({ referenceNo: tDocRef, snapshotSha256: tDocHash }, pdfBytesRaw),
+      )
+    ).status,
+    400,
+  );
 
   // First PDF upload WITHOUT referenceNo/snapshotSha256 rejected (400); wrong hash rejected (409)
   assert.equal(
@@ -1310,6 +1345,20 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   assert.equal((await req(`/api/files/view/${up2Json.pdfKey}`, "GET", docTenantTok)).status, 403);
   assert.equal((await req(`/api/files/view/${up2Json.pdfKey}`, "GET", chairToken)).status, 403);
 
+  // Public QR verification works WITHOUT auth and hides private body/pdfKey
+  const pubVerBefore = await app.request(`/api/public/documents/verify/${tDocVerifyToken}`, { method: "GET" }, env);
+  assert.equal(pubVerBefore.status, 200);
+  const pubVerBeforeJson = await pubVerBefore.json();
+  assert.equal(pubVerBeforeJson.verification.status, "issued");
+  assert.equal(pubVerBeforeJson.verification.referenceNo, tDocRef);
+  assert.equal(pubVerBeforeJson.verification.pdfIntegrityStatus, "verified");
+  assert.equal(pubVerBeforeJson.verification.pdfKey, undefined);
+  assert.equal(pubVerBeforeJson.verification.letterSnapshotJson, undefined);
+  assert.equal(
+    (await app.request(`/api/public/documents/verify/00000000000000000000000000000000`, { method: "GET" }, env)).status,
+    404,
+  );
+
   // Member can download active issued PDF (200), blocked after cancel for BOTH member AND committee (403) + pdfKey hidden
   assert.equal(
     (await req(`/api/documents/${tenantDoc.data.request.id}/download`, "GET", docTenantTok)).status,
@@ -1319,6 +1368,11 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
     (await req(`/api/documents/${tenantDoc.data.request.id}/cancel`, "POST", chairToken, { reason: "Superseded" })).status,
     200,
   );
+  const pubVerAfter = await app.request(`/api/public/documents/verify/${tDocVerifyToken}`, { method: "GET" }, env);
+  assert.equal(pubVerAfter.status, 200);
+  const pubVerAfterJson = await pubVerAfter.json();
+  assert.equal(pubVerAfterJson.verification.status, "cancelled");
+  assert.equal(pubVerAfterJson.verification.cancelReason, "Superseded");
   assert.equal(
     (await req(`/api/documents/${tenantDoc.data.request.id}/download`, "GET", docTenantTok)).status,
     403,
@@ -1369,4 +1423,49 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
   const checkUnburned = await req(`/api/documents/${missingSealReq.data.request.id}`, "GET", chairToken);
   assert.equal(checkUnburned.data.request.reservedRefNo, null);
   assert.equal(checkUnburned.data.request.referenceNo, null);
+
+  // 12. Legacy PDF hash backfill: hashes existing R2 file, marks missing file pdf_missing & blocks download
+  const legacyOkId = crypto.randomUUID();
+  const legacyMissId = crypto.randomUUID();
+  const legacyOkKey = `societies/${socId}/letters/legacy-ok.pdf`;
+  const legacyMissKey = `societies/${socId}/letters/legacy-miss.pdf`;
+  await BUCKET.put(legacyOkKey, pdfBytesRaw, { httpMetadata: { contentType: "application/pdf" } });
+  const nowStr = new Date().toISOString();
+  const [ownerARow] = sqlite.prepare(`SELECT id FROM users WHERE mobile = '9000000003'`).all();
+  const legacyUserId = ownerARow?.id || sqlite.prepare(`SELECT user_id AS id FROM society_members WHERE society_id = ? LIMIT 1`).get(socId).id;
+  sqlite
+    .prepare(
+      `INSERT INTO document_requests (id, society_id, requested_by, doc_type, language, reason, details_json, status, reference_no, pdf_key, pdf_version, created_at, updated_at)
+       VALUES (?, ?, ?, 'residence_proof', 'en', 'Legacy ok', '{}', 'issued', 'SP/2026/901', ?, 1, ?, ?),
+              (?, ?, ?, 'residence_proof', 'en', 'Legacy missing', '{}', 'issued', 'SP/2026/902', ?, 1, ?, ?)`,
+    )
+    .run(legacyOkId, socId, legacyUserId, legacyOkKey, nowStr, nowStr, legacyMissId, socId, legacyUserId, legacyMissKey, nowStr, nowStr);
+
+  assert.equal((await req("/api/documents/admin/backfill-legacy-hashes", "POST", secToken)).status, 403);
+  const bfRes = await req("/api/documents/admin/backfill-legacy-hashes", "POST", chairToken);
+  assert.equal(bfRes.status, 200);
+  assert.equal(bfRes.data.verified, 1);
+  assert.equal(bfRes.data.missing, 1);
+  const legacyOkAfter = await req(`/api/documents/${legacyOkId}`, "GET", chairToken);
+  assert.equal(legacyOkAfter.data.request.pdfIntegrityStatus, "legacy_verified");
+  assert.ok(legacyOkAfter.data.request.pdfSha256);
+  assert.ok(legacyOkAfter.data.request.verifyToken);
+  const legacyMissDl = await req(`/api/documents/${legacyMissId}/download`, "GET", chairToken);
+  assert.equal(legacyMissDl.status, 409);
+  assert.equal(legacyMissDl.data.error, "PDF_MISSING");
+
+  // 13. Notifications inbox includes documents & meetings (audience-filtered, tenants see no meetings)
+  const chairNotif = await req("/api/directory/notifications", "GET", chairToken);
+  assert.equal(chairNotif.status, 200);
+  assert.ok(
+    chairNotif.data.items.some((i) => i.type === "document"),
+    "chairman notifications should include document requests",
+  );
+  const tenantNotif = await req("/api/directory/notifications", "GET", docTenantTok);
+  assert.equal(tenantNotif.status, 200);
+  assert.equal(
+    tenantNotif.data.items.some((i) => i.type === "meeting"),
+    false,
+    "tenant notifications must never include meetings",
+  );
 });

@@ -57,12 +57,14 @@ export function formatDate(
     const year = isDateOnly ? date.getUTCFullYear() : date.getFullYear();
     return `${day}${ordinalSuffix(day)} ${month} ${year}`;
   }
-  return date.toLocaleDateString(getLocale(lang), {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    ...tzOpt,
-  });
+  return date
+    .toLocaleDateString(getLocale(lang), {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      ...tzOpt,
+    })
+    .replace(",", "");
 }
 
 export function formatDateTime(
@@ -70,7 +72,7 @@ export function formatDateTime(
   lang: Lang,
   options: Intl.DateTimeFormatOptions = {
     day: "numeric",
-    month: "short",
+    month: "long",
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
@@ -78,7 +80,7 @@ export function formatDateTime(
 ): string {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  return date.toLocaleString(getLocale(lang), options);
+  return date.toLocaleString(getLocale(lang), options).replace(",", "");
 }
 
 export function formatPeriod(period: string, lang: Lang): string {

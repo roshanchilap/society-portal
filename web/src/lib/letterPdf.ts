@@ -33,7 +33,10 @@ export async function uploadRawAsset(file: File, folder: "letterhead" | "seal" |
   return data.key;
 }
 
-export async function generateLetterPdfBlob(container: HTMLElement): Promise<{ blob: Blob; pageCount: number }> {
+export async function generateLetterPdfBlob(
+  container: HTMLElement,
+  meta?: { refNo?: string; snapshotSha256?: string | null },
+): Promise<{ blob: Blob; pageCount: number }> {
   if (document.fonts?.ready) {
     await document.fonts.ready;
   }
@@ -50,6 +53,14 @@ export async function generateLetterPdfBlob(container: HTMLElement): Promise<{ b
     unit: "mm",
     format: "a4",
   });
+
+  if (meta?.refNo && meta?.snapshotSha256) {
+    pdf.setProperties({
+      title: meta.refNo,
+      subject: `REF:${meta.refNo}|SNAP:${meta.snapshotSha256}`,
+      keywords: `SOCIETY-VERIFY ${meta.refNo} ${meta.snapshotSha256}`,
+    });
+  }
 
   for (let i = 0; i < targets.length; i++) {
     const dataUrl = await toJpeg(targets[i], {

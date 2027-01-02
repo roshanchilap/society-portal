@@ -818,6 +818,9 @@ export const documentRequests = sqliteTable(
     pdfVersion: integer("pdf_version").notNull().default(0),
     pdfSha256: text("pdf_sha256"),
     pdfPageCount: integer("pdf_page_count"),
+    pdfIntegrityStatus: text("pdf_integrity_status"), // verified | legacy_verified | pdf_missing
+    legacyVerifiedAt: text("legacy_verified_at"),
+    verifyToken: text("verify_token"),
     pdfHistoryJson: text("pdf_history_json").notNull().default("[]"),
     cancelledBy: text("cancelled_by").references(() => users.id),
     cancelledAt: text("cancelled_at"),
@@ -829,6 +832,9 @@ export const documentRequests = sqliteTable(
     uniqueIndex("uq_doc_req_society_ref")
       .on(t.societyId, t.referenceNo)
       .where(sql`${t.referenceNo} IS NOT NULL`),
+    uniqueIndex("uq_doc_req_verify_token")
+      .on(t.verifyToken)
+      .where(sql`${t.verifyToken} IS NOT NULL`),
     index("idx_doc_req_society_status").on(t.societyId, t.status, t.createdAt),
     index("idx_doc_req_society_user").on(t.societyId, t.requestedBy, t.createdAt),
   ],

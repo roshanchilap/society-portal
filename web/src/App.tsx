@@ -17,6 +17,7 @@ import NoticesPage from "./pages/NoticesPage";
 import ProfilePage from "./pages/ProfilePage";
 import SuperadminPage from "./pages/SuperadminPage";
 import SuperadminTicketsPage from "./pages/SuperadminTicketsPage";
+import VerifyLetterPage from "./pages/VerifyLetterPage";
 import { COMMITTEE_ROLES, useAuthStore } from "./store/authStore";
 import { useThemeStore } from "./store/themeStore";
 
@@ -33,6 +34,7 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/verify/:token" element={<VerifyLetterPage />} />
         <Route
           path="/dashboard"
           element={

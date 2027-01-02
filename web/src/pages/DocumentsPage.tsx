@@ -18,7 +18,7 @@ import LetterheadView, { type LetterImageAssets, type LetterSnapshot } from "../
 import Modal from "../components/Modal";
 import { Pagination, type PaginationMeta } from "../components/Pagination";
 import { EmptyState, inputCls, labelCls, LoadingCards, PageHeader, StatusBadge } from "../components/ui";
-import { formatCurrency, formatDate } from "../lib/format";
+import { formatCurrency, formatDate, formatDateTime } from "../lib/format";
 import {
   downloadLetterPdf,
   fetchProtectedAsDataUrl,
@@ -59,6 +59,10 @@ interface DocRequestRow {
   pdfKey: string | null;
   pdfVersion?: number;
   pdfPageCount?: number | null;
+  pdfSha256?: string | null;
+  pdfIntegrityStatus?: "verified" | "legacy_verified" | "pdf_missing" | null;
+  legacyVerifiedAt?: string | null;
+  verifyToken?: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
   createdAt: string;
@@ -192,6 +196,7 @@ export default function DocumentsPage() {
     docId: string;
     snapshot: LetterSnapshot;
     assets: LetterImageAssets;
+    verifyToken?: string | null;
   } | null>(null);
   const offscreenRef = useRef<HTMLDivElement>(null);
   const [previewScale, setPreviewScale] = useState(1);
@@ -199,9 +204,16 @@ export default function DocumentsPage() {
   useEffect(() => {
     if (!previewDoc) return;
     const calc = () => setPreviewScale(Math.min(1, Math.max(0.36, (window.innerWidth - 40) / 794)));
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPreviewDoc(null);
+    };
     calc();
     window.addEventListener("resize", calc);
-    return () => window.removeEventListener("resize", calc);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("resize", calc);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [previewDoc]);
 
   async function loadRequests(targetPage = page, targetFilter = filter) {
@@ -234,17 +246,26 @@ export default function DocumentsPage() {
   async function flattenAndUploadPdf(
     docId: string,
     snapshot: LetterSnapshot,
-    opts?: { regenerate?: boolean; reason?: string; snapshotSha256?: string | null },
+    opts?: {
+      regenerate?: boolean;
+      reason?: string;
+      snapshotSha256?: string | null;
+      verifyToken?: string | null;
+    },
   ): Promise<{ ok: boolean; error?: string }> {
     try {
       const assets = await loadAssetsForSnapshot(snapshot, true);
+      const token = opts?.verifyToken ?? snapshot.verifyToken ?? null;
       await new Promise<void>((resolve) => {
-        setRenderJob({ docId, snapshot, assets });
+        setRenderJob({ docId, snapshot, assets, verifyToken: token });
         setTimeout(() => resolve(), 250);
       });
       await new Promise((r) => setTimeout(r, 350));
       if (!offscreenRef.current) return { ok: false, error: "Renderer unavailable" };
-      const { blob, pageCount } = await generateLetterPdfBlob(offscreenRef.current);
+      const { blob, pageCount } = await generateLetterPdfBlob(offscreenRef.current, {
+        refNo: snapshot.referenceNo,
+        snapshotSha256: opts?.snapshotSha256 ?? null,
+      });
       await uploadLetterPdf(docId, blob, snapshot.referenceNo, {
         ...opts,
         pageCount,
@@ -385,6 +406,7 @@ export default function DocumentsPage() {
         const snap = JSON.parse(res.request.letterSnapshotJson) as LetterSnapshot;
         pdfRes = await flattenAndUploadPdf(res.request.id, snap, {
           snapshotSha256: res.request.snapshotSha256 ?? null,
+          verifyToken: res.request.verifyToken ?? snap.verifyToken ?? null,
         });
       }
       if (pdfRes.ok) {
@@ -466,6 +488,7 @@ export default function DocumentsPage() {
       const res = await flattenAndUploadPdf(row.id, snapshot, {
         ...opts,
         snapshotSha256: row.snapshotSha256 ?? null,
+        verifyToken: row.verifyToken ?? snapshot.verifyToken ?? null,
       });
       if (res.ok) {
         toast.success(opts?.regenerate ? "PDF regenerated as new version" : "PDF generated & saved to society storage");
@@ -485,6 +508,30 @@ export default function DocumentsPage() {
   const approveNeedsOverride =
     (approveTarget?.docType === "noc_sale" || approveTarget?.docType === "noc_loan") &&
     approveDues > 0;
+
+  const hasLegacyPending =
+    role === "chairman" &&
+    requests.some((r) => Boolean(r.pdfKey) && (!r.pdfSha256 || !r.pdfIntegrityStatus || !r.verifyToken));
+
+  async function handleBackfillLegacy() {
+    setBusyId("__backfill__");
+    try {
+      const res = await apiRequest<{
+        checked: number;
+        verified: number;
+        missing: number;
+        tokensAdded: number;
+      }>("/documents/admin/backfill-legacy-hashes", { method: "POST" });
+      toast.success(
+        `Checked ${res.checked}: ${res.verified} legacy-verified, ${res.missing} missing PDF${res.tokensAdded ? `, ${res.tokensAdded} QR tokens added` : ""}.`,
+      );
+      await loadRequests();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Legacy backfill failed");
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -536,6 +583,17 @@ export default function DocumentsPage() {
             {label}
           </button>
         ))}
+        {hasLegacyPending && (
+          <button
+            type="button"
+            disabled={busyId === "__backfill__"}
+            onClick={handleBackfillLegacy}
+            className="ml-auto inline-flex items-center gap-1 rounded-lg bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100 disabled:opacity-60 dark:bg-amber-500/15 dark:text-amber-200 dark:ring-amber-500/30"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${busyId === "__backfill__" ? "animate-spin" : ""}`} />
+            Verify Legacy PDFs
+          </button>
+        )}
       </div>
 
       {loading ? (
@@ -576,6 +634,16 @@ export default function DocumentsPage() {
                           {row.referenceNo || `Reserved: ${row.reservedRefNo}`}
                         </code>
                       )}
+                      {row.pdfIntegrityStatus === "legacy_verified" && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">
+                          Legacy Verified
+                        </span>
+                      )}
+                      {row.pdfIntegrityStatus === "pdf_missing" && (
+                        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:bg-rose-500/20 dark:text-rose-200">
+                          PDF Missing
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-300">
                       <span className="font-semibold">{row.requesterName}</span>
@@ -609,12 +677,12 @@ export default function DocumentsPage() {
                     )}
                     {row.approvedAt && (row.approvedByName || row.approvedBy) && (
                       <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                        Approved by: <strong className="font-semibold">{row.approvedByName || "Chairman"}</strong>
+                        Approved by <strong className="font-semibold">{row.approvedByName || "Chairman"}</strong>
                         {row.approvedByRole ? ` (${row.approvedByRole})` : ""}
                         {" · "}
-                        {formatDate(row.approvedAt, lang)}
+                        {formatDateTime(row.approvedAt, lang)}
                         {(row.referenceNo || row.reservedRefNo) && (
-                          <> · Ref: <code className="font-mono font-semibold">{row.referenceNo || row.reservedRefNo}</code></>
+                          <> · Ref <code className="font-mono font-semibold">{row.referenceNo || row.reservedRefNo}</code></>
                         )}
                       </p>
                     )}
@@ -660,7 +728,7 @@ export default function DocumentsPage() {
                         Reject
                       </button>
                     )}
-                    {row.pdfKey && row.status !== "cancelled" && (
+                    {row.pdfKey && row.status !== "cancelled" && row.pdfIntegrityStatus !== "pdf_missing" && (
                       <button
                         type="button"
                         onClick={() =>
@@ -674,6 +742,17 @@ export default function DocumentsPage() {
                         Download PDF
                       </button>
                     )}
+                    {row.verifyToken && (row.status === "issued" || row.status === "cancelled") && (
+                      <a
+                        href={`/verify/${row.verifyToken}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Verify Link
+                      </a>
+                    )}
                     {row.letterSnapshotJson && (row.status === "issued" || isCommittee) && (
                       <button
                         type="button"
@@ -685,7 +764,13 @@ export default function DocumentsPage() {
                         {row.status === "cancelled" ? "View Cancelled" : "View / Print"}
                       </button>
                     )}
-                    {isCommittee && (row.status === "approved" || row.status === "issued") && !row.pdfKey && row.letterSnapshotJson && (
+                    {(role === "chairman" ||
+                      (row.approvedBy === user?.id &&
+                        row.approvedByRole !== "chairman" &&
+                        (role === "secretary" || role === "treasurer"))) &&
+                      (row.status === "approved" || row.status === "issued") &&
+                      !row.pdfKey &&
+                      row.letterSnapshotJson && (
                       <button
                         type="button"
                         disabled={busyId === row.id}
@@ -1226,6 +1311,7 @@ export default function DocumentsPage() {
                     assets={previewDoc.assets}
                     cancelled={previewDoc.row.status === "cancelled"}
                     cancelReason={previewDoc.row.cancelReason}
+                    verifyToken={previewDoc.row.verifyToken}
                   />
                 </div>
               </div>
@@ -1250,6 +1336,7 @@ export default function DocumentsPage() {
               ref={offscreenRef}
               snapshot={renderJob.snapshot}
               assets={renderJob.assets}
+              verifyToken={renderJob.verifyToken}
             />
           </div>,
           document.body,

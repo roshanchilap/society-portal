@@ -1,4 +1,5 @@
 import { Printer, X } from "lucide-react";
+import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { formatCurrency, formatDate, formatNumber } from "../lib/format";
 import { useScrollLock } from "../lib/useScrollLock";
@@ -29,6 +30,13 @@ export default function PaidReportModal({
   onClose: () => void;
 }) {
   useScrollLock(true);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   const lang = useLangStore((s) => s.lang);
   const t = useT();
   const totalBilledPaise = rows.reduce((s, r) => s + r.totalPaise + r.arrearsPaise + r.interestPaise, 0);

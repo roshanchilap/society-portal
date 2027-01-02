@@ -127,6 +127,14 @@ export default function MonthCloseTab({ onUpdated }: { onUpdated?: () => void })
   const [flatStatusFilter, setFlatStatusFilter] = useState<"all" | "arrears" | "advance">("all");
   const [showPrintReport, setShowPrintReport] = useState(false);
   useScrollLock(showPrintReport);
+  useEffect(() => {
+    if (!showPrintReport) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowPrintReport(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showPrintReport]);
 
   // Opening / Go-Live Balances modal state
   const [showOpeningModal, setShowOpeningModal] = useState(false);

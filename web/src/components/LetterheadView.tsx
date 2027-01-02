@@ -1,8 +1,9 @@
-import { forwardRef, useMemo } from "react";
+import { forwardRef, useEffect, useMemo, useState } from "react";
 import { formatDate } from "../lib/format";
 
 export interface LetterSnapshot {
   referenceNo: string;
+  verifyToken?: string | null;
   issuedAt: string;
   docType: string;
   language: "en" | "mr";
@@ -54,6 +55,7 @@ interface LetterheadViewProps {
   assets: LetterImageAssets;
   cancelled?: boolean;
   cancelReason?: string | null;
+  verifyToken?: string | null;
 }
 
 interface PageChunk {
@@ -152,13 +154,41 @@ export function paginateParagraphs(paragraphs: string[], isMr: boolean): PageChu
  * Zero Tailwind oklch() classes inside so both browser print & html-to-image render identically.
  */
 const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
-  ({ snapshot, assets, cancelled, cancelReason }, ref) => {
+  ({ snapshot, assets, cancelled, cancelReason, verifyToken }, ref) => {
     const isMr = snapshot.language === "mr";
     const lh = snapshot.letterhead;
     const socName = isMr ? lh.nameMr || lh.nameEn : lh.nameEn || lh.nameMr;
     const regNo = isMr ? lh.regNoMr || lh.regNoEn : lh.regNoEn || lh.regNoMr;
     const addr = isMr ? lh.addressMr || lh.addressEn : lh.addressEn || lh.addressMr;
     const dateLabel = formatDate(snapshot.issuedAt, isMr ? "mr" : "en");
+    const activeToken = verifyToken || snapshot.verifyToken || null;
+    const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+
+    useEffect(() => {
+      let alive = true;
+      if (!activeToken || typeof window === "undefined") {
+        setQrDataUrl(null);
+        return;
+      }
+      const verifyUrl = `${window.location.origin}/verify/${activeToken}`;
+      import("qrcode")
+        .then((mod) =>
+          mod.toDataURL(verifyUrl, {
+            width: 140,
+            margin: 1,
+            color: { dark: "#111827", light: "#ffffff" },
+          }),
+        )
+        .then((url) => {
+          if (alive) setQrDataUrl(url);
+        })
+        .catch(() => {
+          if (alive) setQrDataUrl(null);
+        });
+      return () => {
+        alive = false;
+      };
+    }, [activeToken]);
 
     const pages = useMemo(
       () => paginateParagraphs(snapshot.paragraphs, isMr),
@@ -476,7 +506,7 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
               </div>
             )}
 
-            {/* Page Footer with Page X of Y */}
+            {/* Page Footer with optional QR Verification + Page X of Y */}
             <div
               style={{
                 position: "relative",
@@ -487,17 +517,43 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
+                gap: "12px",
                 fontSize: "10px",
                 color: "#6b7280",
                 flexShrink: 0,
               }}
             >
-              <span>
-                {isMr
-                  ? `संस्थेच्या पोर्टलवरून डिजिटलरीत्या जारी · संदर्भ क्र.: ${snapshot.referenceNo}`
-                  : `Electronically issued via Society Portal · Ref: ${snapshot.referenceNo}`}
-              </span>
-              <span style={{ fontWeight: 600 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                {qrDataUrl && page.showSignatures && (
+                  <img
+                    src={qrDataUrl}
+                    alt="QR Verify"
+                    style={{
+                      width: "46px",
+                      height: "46px",
+                      border: "1px solid #d1d5db",
+                      borderRadius: "4px",
+                      backgroundColor: "#ffffff",
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
+                <div>
+                  <div>
+                    {isMr
+                      ? `संस्थेच्या पोर्टलवरून डिजिटलरीत्या जारी · संदर्भ क्र.: ${snapshot.referenceNo}`
+                      : `Electronically issued via Society Portal · Ref: ${snapshot.referenceNo}`}
+                  </div>
+                  {qrDataUrl && page.showSignatures && (
+                    <div style={{ fontSize: "9px", color: "#374151", marginTop: "2px", fontWeight: 600 }}>
+                      {isMr
+                        ? "पत्र व रद्द स्थिती पडताळणीसाठी QR स्कॅन करा"
+                        : "Scan QR to verify authenticity & status"}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <span style={{ fontWeight: 600, whiteSpace: "nowrap" }}>
                 {isMr ? `पृष्ठ ${pageIdx + 1} / ${pages.length}` : `Page ${pageIdx + 1} of ${pages.length}`}
               </span>
             </div>
