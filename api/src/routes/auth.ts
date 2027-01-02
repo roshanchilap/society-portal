@@ -163,6 +163,7 @@ authRoutes.post("/login", async (c) => {
       user: {
         id: user.id,
         name: user.name,
+        nameMr: user.nameMr,
         mobile: user.mobile,
         avatarKey: user.avatarKey,
         mustChangePassword: Boolean(user.mustChangePassword),
@@ -294,6 +295,7 @@ authRoutes.post("/login", async (c) => {
     user: {
       id: user.id,
       name: user.name,
+      nameMr: user.nameMr,
       mobile: user.mobile,
       avatarKey: user.avatarKey,
       mustChangePassword: Boolean(user.mustChangePassword),
@@ -504,6 +506,7 @@ authRoutes.get("/me", requireAuth, async (c) => {
     .select({
       id: users.id,
       name: users.name,
+      nameMr: users.nameMr,
       mobile: users.mobile,
       avatarKey: users.avatarKey,
       mustChangePassword: users.mustChangePassword,
@@ -518,6 +521,7 @@ authRoutes.get("/me", requireAuth, async (c) => {
     ? {
         id: userRow.id,
         name: userRow.name,
+        nameMr: userRow.nameMr,
         mobile: userRow.mobile,
         avatarKey: userRow.avatarKey,
         mustChangePassword: Boolean(userRow.mustChangePassword),
@@ -629,6 +633,7 @@ authRoutes.patch("/profile", requireAuth, async (c) => {
   const auth = c.get("auth");
   const body = await c.req.json<{
     name?: string;
+    nameMr?: string | null;
     mobile?: string;
     avatarKey?: string | null;
     directoryOptIn?: boolean;
@@ -685,11 +690,18 @@ authRoutes.patch("/profile", requireAuth, async (c) => {
   }
 
   const nextName = body.name?.trim() || user.name;
+  const nextNameMr =
+    body.nameMr === undefined
+      ? user.nameMr
+      : body.nameMr?.trim()
+        ? body.nameMr.trim().slice(0, 120)
+        : null;
 
   await db
     .update(users)
     .set({
       name: nextName,
+      nameMr: nextNameMr,
       mobile: nextMobile,
       avatarKey: nextAvatarKey,
       passwordHash: nextPasswordHash,
@@ -718,6 +730,7 @@ authRoutes.patch("/profile", requireAuth, async (c) => {
 
   const profileFields: string[] = [];
   if (nextName !== user.name) profileFields.push("name");
+  if (nextNameMr !== user.nameMr) profileFields.push("nameMr");
   if (nextMobile !== user.mobile) profileFields.push("mobile");
   if (nextAvatarKey !== user.avatarKey) profileFields.push("avatar");
   if (body.directoryOptIn !== undefined && auth.societyId !== "__platform__") {
@@ -738,6 +751,7 @@ authRoutes.patch("/profile", requireAuth, async (c) => {
     user: {
       id: user.id,
       name: nextName,
+      nameMr: nextNameMr,
       mobile: nextMobile,
       avatarKey: nextAvatarKey,
       mustChangePassword: body.newPassword ? false : Boolean(user.mustChangePassword),

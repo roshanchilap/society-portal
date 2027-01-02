@@ -34,6 +34,7 @@ export default function ProfilePage() {
   const t = useT();
 
   const [name, setName] = useState(user?.name || "");
+  const [nameMr, setNameMr] = useState(user?.nameMr || "");
   const [mobile, setMobile] = useState(user?.mobile || "");
   const [avatarKey, setAvatarKey] = useState<string | null>(user?.avatarKey ?? null);
   const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
@@ -138,13 +139,26 @@ export default function ProfilePage() {
     setSaving(true);
     try {
       const res = await apiRequest<{
-        user: { id: string; name: string; mobile: string; avatarKey?: string | null };
+        user: {
+          id: string;
+          name: string;
+          nameMr?: string | null;
+          mobile: string;
+          avatarKey?: string | null;
+        };
         directoryOptIn?: boolean;
       }>("/auth/profile", {
         method: "PATCH",
-        body: JSON.stringify({ name, mobile: normalized, avatarKey, directoryOptIn }),
+        body: JSON.stringify({
+          name,
+          nameMr: nameMr.trim() || null,
+          mobile: normalized,
+          avatarKey,
+          directoryOptIn,
+        }),
       });
       updateUser(res.user);
+      setNameMr(res.user.nameMr || "");
       setMobile(res.user.mobile);
       toast.success(t("profile.toastSaved"));
     } catch (err) {
@@ -264,6 +278,21 @@ export default function ProfilePage() {
                 onChange={(e) => setName(e.target.value)}
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-transparent px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none dark:border-slate-700"
               />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400">
+                Name in Marathi / मराठीतील नाव (optional)
+              </label>
+              <input
+                value={nameMr}
+                onChange={(e) => setNameMr(e.target.value)}
+                placeholder="उदा. रोशन पाटील (used on Marathi official letters)"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-transparent px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none dark:border-slate-700"
+              />
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Used permanently on Marathi No Dues, NOC, and signature blocks so your exact spelling matches Aadhaar / Share Certificate.
+              </p>
             </div>
 
             <div>

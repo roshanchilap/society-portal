@@ -367,11 +367,11 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
                 flexShrink: 0,
               }}
             >
-              <div>
+              <div style={{ whiteSpace: "nowrap" }}>
                 {isMr ? "संदर्भ :" : "Ref. :"}{" "}
                 <span style={{ fontWeight: 700 }}>{snapshot.referenceNo}</span>
               </div>
-              <div>
+              <div style={{ whiteSpace: "nowrap" }}>
                 {isMr ? "दिनांक :" : "Date :"}{" "}
                 <span style={{ fontWeight: 700 }}>{dateLabel}</span>
               </div>
@@ -392,11 +392,13 @@ const LetterheadView = forwardRef<HTMLDivElement, LetterheadViewProps>(
                     <span
                       style={{
                         display: "inline-block",
-                        fontSize: "16.5px",
+                        fontSize: isMr ? "15.5px" : "14.5px",
                         fontWeight: 700,
                         color: "#111827",
                         borderBottom: "1.5px solid #111827",
                         paddingBottom: "3px",
+                        whiteSpace: "nowrap",
+                        maxWidth: "100%",
                       }}
                     >
                       {snapshot.heading}

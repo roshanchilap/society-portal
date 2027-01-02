@@ -1621,4 +1621,76 @@ test("End-to-end society flows: billing, rollover penalty, transfer, tenant expi
     ).status,
     201,
   );
+
+  // 15. Permanent users.name_mr used on Marathi official letters (member + chairman/secretary signatories)
+  const mrProfileRes = await req("/api/auth/profile", "PATCH", impFreshLogin.data.token, {
+    nameMr: "आयात मालक",
+  });
+  assert.equal(mrProfileRes.status, 200);
+  assert.equal(mrProfileRes.data.user.nameMr, "आयात मालक");
+
+  const chairMrRes = await req("/api/auth/profile", "PATCH", chairToken, {
+    nameMr: "अध्यक्ष पाटील",
+  });
+  assert.equal(chairMrRes.status, 200);
+  const secMrRes = await req("/api/auth/profile", "PATCH", secToken, {
+    nameMr: "सचिव देशमुख",
+  });
+  assert.equal(secMrRes.status, 200);
+
+  // Restore seal key removed in earlier missing-seal test
+  sqlite
+    .prepare(
+      `UPDATE societies SET settings_json = json_set(settings_json, '$.letterhead.sealKey', 'societies/${socId}/seal/s.png') WHERE id = ?`,
+    )
+    .run(socId);
+
+  const mrDocReq = await req("/api/documents", "POST", impFreshLogin.data.token, {
+    docType: "residence_proof",
+    language: "mr",
+    reason: "पासपोर्ट पडताळणीसाठी",
+  });
+  assert.equal(mrDocReq.status, 201);
+  const mrDocApp = await req(`/api/documents/${mrDocReq.data.request.id}/approve`, "POST", chairToken, {});
+  assert.equal(mrDocApp.status, 200);
+  const mrSnap = JSON.parse(mrDocApp.data.request.letterSnapshotJson);
+  assert.equal(mrSnap.memberName, "आयात मालक");
+  assert.ok(mrSnap.paragraphs.join(" ").includes("आयात मालक"));
+  assert.equal(mrSnap.signatories.chairman, "अध्यक्ष पाटील");
+  assert.equal(mrSnap.signatories.secretary, "सचिव देशमुख");
+
+  // 16. Send back for changes + member Edit & Resubmit flow
+  const editReq = await req("/api/documents", "POST", impFreshLogin.data.token, {
+    docType: "residence_proof",
+    language: "en",
+    reason: "Initial typo reason",
+  });
+  assert.equal(editReq.status, 201);
+  const editId = editReq.data.request.id;
+  // requestChanges without note -> 400
+  assert.equal(
+    (await req(`/api/documents/${editId}/review`, "POST", chairToken, { requestChanges: true })).status,
+    400,
+  );
+  // requestChanges with note -> 200 & status changes_requested
+  const chgRes = await req(`/api/documents/${editId}/review`, "POST", chairToken, {
+    requestChanges: true,
+    reviewNote: "Please fix purpose wording",
+  });
+  assert.equal(chgRes.status, 200);
+  assert.equal(chgRes.data.request.status, "changes_requested");
+  // Cannot approve while awaiting member edits
+  assert.equal((await req(`/api/documents/${editId}/approve`, "POST", chairToken, {})).status, 409);
+  // Non-requester cannot PATCH
+  assert.equal(
+    (await req(`/api/documents/${editId}`, "PATCH", chairToken, { reason: "Hack" })).status,
+    403,
+  );
+  // Requester edits & resubmits -> resets to pending_review
+  const resubRes = await req(`/api/documents/${editId}`, "PATCH", impFreshLogin.data.token, {
+    reason: "Updated for passport KYC",
+  });
+  assert.equal(resubRes.status, 200);
+  assert.equal(resubRes.data.request.status, "pending_review");
+  assert.equal(resubRes.data.request.reason, "Updated for passport KYC");
 });

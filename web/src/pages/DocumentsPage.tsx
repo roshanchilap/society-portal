@@ -5,6 +5,7 @@ import {
   Download,
   Eye,
   FileBadge2,
+  Pencil,
   Plus,
   Printer,
   RefreshCw,
@@ -37,11 +38,12 @@ interface DocRequestRow {
   flatNo: string | null;
   requestedBy: string;
   requesterName: string;
+  requesterNameMr?: string | null;
   docType: string;
   language: "en" | "mr";
   reason: string;
   detailsJson: string;
-  status: "pending_review" | "reviewed" | "approved" | "issued" | "rejected" | "cancelled";
+  status: "pending_review" | "changes_requested" | "reviewed" | "approved" | "issued" | "rejected" | "cancelled";
   duesPaiseAtReview: number | null;
   duesOverrideReason: string | null;
   reviewNote: string | null;
@@ -91,6 +93,8 @@ function statusLabel(status: string): { text: string; cls: string } {
   switch (status) {
     case "pending_review":
       return { text: "Pending Review", cls: "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300" };
+    case "changes_requested":
+      return { text: "Changes Requested", cls: "bg-orange-50 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300" };
     case "reviewed":
       return { text: "Reviewed", cls: "bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300" };
     case "approved":
@@ -149,8 +153,10 @@ export default function DocumentsPage() {
   const [pagination, setPagination] = useState<PaginationMeta | null>(null);
   const [flats, setFlats] = useState<FlatOption[]>([]);
 
-  // New request modal
+  // New / Edit request modal
   const [showCreate, setShowCreate] = useState(false);
+  const [editingReq, setEditingReq] = useState<DocRequestRow | null>(null);
+  const [detailRow, setDetailRow] = useState<DocRequestRow | null>(null);
   const [docType, setDocType] = useState(isTenant ? "residence_proof" : "no_dues");
   const [reqLang, setReqLang] = useState<"en" | "mr">(lang === "mr" ? "mr" : "en");
   const [flatId, setFlatId] = useState("");
@@ -164,6 +170,7 @@ export default function DocumentsPage() {
   const [vehicleType, setVehicleType] = useState("");
   const [shareCertNo, setShareCertNo] = useState("");
   const [statementPeriod, setStatementPeriod] = useState("");
+  const [memberNameMr, setMemberNameMr] = useState("");
   const [customBody, setCustomBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -175,12 +182,14 @@ export default function DocumentsPage() {
   // Review / Approve / Reject / Cancel modals
   const [reviewTarget, setReviewTarget] = useState<DocRequestRow | null>(null);
   const [reviewNote, setReviewNote] = useState("");
+  const [reviewMemberNameMr, setReviewMemberNameMr] = useState("");
   const [reviewCustomBody, setReviewCustomBody] = useState("");
   const [reviewLiveDues, setReviewLiveDues] = useState<number | null>(null);
 
   const [approveTarget, setApproveTarget] = useState<DocRequestRow | null>(null);
   const [approveLiveDues, setApproveLiveDues] = useState<number | null>(null);
   const [duesOverrideReason, setDuesOverrideReason] = useState("");
+  const [approveMemberNameMr, setApproveMemberNameMr] = useState("");
   const [approveCustomBody, setApproveCustomBody] = useState("");
   const [approving, setApproving] = useState(false);
 
@@ -298,6 +307,47 @@ export default function DocumentsPage() {
     }
   }
 
+  function resetRequestForm() {
+    setEditingReq(null);
+    setReason("");
+    setBankName("");
+    setBuyerName("");
+    setTenantName("");
+    setTenure("");
+    setParkingSlot("");
+    setVehicleNo("");
+    setVehicleType("");
+    setShareCertNo("");
+    setStatementPeriod("");
+    setMemberNameMr("");
+    setCustomBody("");
+  }
+
+  function openEditRequest(row: DocRequestRow) {
+    setDetailRow(null);
+    setEditingReq(row);
+    setDocType(row.docType);
+    setReqLang(row.language === "mr" ? "mr" : "en");
+    setReason(row.reason);
+    try {
+      const d = JSON.parse(row.detailsJson || "{}") as Record<string, string>;
+      setBankName(d.bankName || "");
+      setBuyerName(d.buyerName || "");
+      setTenantName(d.tenantName || "");
+      setTenure(d.tenure || "");
+      setParkingSlot(d.parkingSlot || "");
+      setVehicleNo(d.vehicleNo || "");
+      setVehicleType(d.vehicleType || "");
+      setShareCertNo(d.shareCertNo || "");
+      setStatementPeriod(d.statementPeriod || "");
+      setMemberNameMr(d.memberNameMr || row.requesterNameMr || "");
+      setCustomBody(d.customBody || "");
+    } catch {
+      setMemberNameMr(row.requesterNameMr || "");
+    }
+    setShowCreate(true);
+  }
+
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
     if (submitting) return;
@@ -321,33 +371,38 @@ export default function DocumentsPage() {
       if (docType === "maintenance_statement" && statementPeriod.trim()) {
         details.statementPeriod = statementPeriod.trim();
       }
+      if (reqLang === "mr" && memberNameMr.trim()) {
+        details.memberNameMr = memberNameMr.trim();
+      }
       if ((docType === "general" || docType === "other") && customBody.trim()) {
         details.customBody = customBody.trim();
       }
 
-      await apiRequest("/documents", {
-        method: "POST",
-        body: JSON.stringify({
-          docType,
-          language: reqLang,
-          reason,
-          ...(isCommittee && flatId ? { flatId } : {}),
-          details,
-        }),
-      });
-      toast.success("Document request submitted");
+      if (editingReq) {
+        await apiRequest(`/documents/${editingReq.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            language: reqLang,
+            reason,
+            details,
+          }),
+        });
+        toast.success("Request updated and resubmitted for review");
+      } else {
+        await apiRequest("/documents", {
+          method: "POST",
+          body: JSON.stringify({
+            docType,
+            language: reqLang,
+            reason,
+            ...(isCommittee && flatId ? { flatId } : {}),
+            details,
+          }),
+        });
+        toast.success("Document request submitted");
+      }
       setShowCreate(false);
-      setReason("");
-      setBankName("");
-      setBuyerName("");
-      setTenantName("");
-      setTenure("");
-      setParkingSlot("");
-      setVehicleNo("");
-      setVehicleType("");
-      setShareCertNo("");
-      setStatementPeriod("");
-      setCustomBody("");
+      resetRequestForm();
       setPage(1);
       await loadRequests(1, filter);
     } catch (err) {
@@ -361,10 +416,12 @@ export default function DocumentsPage() {
     setReviewTarget(row);
     setReviewNote(row.reviewNote || "");
     try {
-      const parsed = JSON.parse(row.detailsJson || "{}") as { customBody?: string };
+      const parsed = JSON.parse(row.detailsJson || "{}") as { customBody?: string; memberNameMr?: string };
       setReviewCustomBody(parsed.customBody || "");
+      setReviewMemberNameMr(parsed.memberNameMr || row.requesterNameMr || "");
     } catch {
       setReviewCustomBody("");
+      setReviewMemberNameMr(row.requesterNameMr || "");
     }
     setReviewLiveDues(row.duesPaiseAtReview);
     try {
@@ -375,22 +432,31 @@ export default function DocumentsPage() {
     }
   }
 
-  async function handleSaveReview(e: FormEvent) {
-    e.preventDefault();
+  async function handleSaveReview(e?: FormEvent, requestChanges = false) {
+    e?.preventDefault();
     if (!reviewTarget) return;
+    if (requestChanges && !reviewNote.trim()) {
+      toast.error("Please add a note explaining what changes the member should make.");
+      return;
+    }
     setBusyId(reviewTarget.id);
     try {
       await apiRequest(`/documents/${reviewTarget.id}/review`, {
         method: "POST",
         body: JSON.stringify({
           reviewNote,
+          ...(requestChanges ? { requestChanges: true } : {}),
+          ...(reviewTarget.language === "mr"
+            ? { details: { memberNameMr: reviewMemberNameMr.trim() } }
+            : {}),
           ...(reviewTarget.docType === "general" || reviewTarget.docType === "other"
             ? { customBody: reviewCustomBody }
             : {}),
         }),
       });
-      toast.success("Request marked as reviewed");
+      toast.success(requestChanges ? "Sent back to member for changes" : "Request marked as reviewed");
       setReviewTarget(null);
+      setDetailRow(null);
       await loadRequests();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to review request");
@@ -403,10 +469,12 @@ export default function DocumentsPage() {
     setApproveTarget(row);
     setDuesOverrideReason("");
     try {
-      const parsed = JSON.parse(row.detailsJson || "{}") as { customBody?: string };
+      const parsed = JSON.parse(row.detailsJson || "{}") as { customBody?: string; memberNameMr?: string };
       setApproveCustomBody(parsed.customBody || "");
+      setApproveMemberNameMr(parsed.memberNameMr || row.requesterNameMr || "");
     } catch {
       setApproveCustomBody("");
+      setApproveMemberNameMr(row.requesterNameMr || "");
     }
     setApproveLiveDues(row.duesPaiseAtReview);
     try {
@@ -428,6 +496,9 @@ export default function DocumentsPage() {
           method: "POST",
           body: JSON.stringify({
             ...(duesOverrideReason.trim() ? { duesOverrideReason: duesOverrideReason.trim() } : {}),
+            ...(approveTarget.language === "mr" && approveMemberNameMr.trim()
+              ? { memberNameMr: approveMemberNameMr.trim() }
+              : {}),
             ...(approveCustomBody.trim() ? { customBody: approveCustomBody.trim() } : {}),
           }),
         },
@@ -450,6 +521,7 @@ export default function DocumentsPage() {
         );
       }
       setApproveTarget(null);
+      setDetailRow(null);
       await loadRequests();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to approve request");
@@ -469,6 +541,7 @@ export default function DocumentsPage() {
       });
       toast.success("Request rejected");
       setRejectTarget(null);
+      setDetailRow(null);
       setRejectReason("");
       await loadRequests();
     } catch (err) {
@@ -489,6 +562,7 @@ export default function DocumentsPage() {
       });
       toast.success("Letter cancelled — reference number locked");
       setCancelTarget(null);
+      setDetailRow(null);
       setCancelReason("");
       await loadRequests();
     } catch (err) {
@@ -616,8 +690,10 @@ export default function DocumentsPage() {
         action={
           <button
             onClick={() => {
+              resetRequestForm();
               setDocType(isTenant ? "residence_proof" : "no_dues");
               setReqLang(lang === "mr" ? "mr" : "en");
+              setMemberNameMr(user?.nameMr || "");
               setShowCreate(true);
             }}
             className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700"
@@ -632,6 +708,7 @@ export default function DocumentsPage() {
         {[
           ["all", "All"],
           ["pending_review", "Pending Review"],
+          ["changes_requested", "Changes Requested"],
           ["reviewed", "Reviewed"],
           ["approved", "Pending PDF"],
           ["issued", "Issued"],
@@ -704,234 +781,374 @@ export default function DocumentsPage() {
           description="Submit a request for a No Dues Certificate, NOC, or Residence Proof letter."
         />
       ) : (
-        <div className="space-y-3">
-          {requests.map((row) => {
-            const st = statusLabel(row.status);
-            const label = DOC_TYPE_LABELS[row.docType]?.[lang === "mr" ? "mr" : "en"] || row.docType;
-            const isOwnRequest = row.requestedBy === user?.id;
-            const canApproveRow =
-              (row.status === "pending_review" || row.status === "reviewed") &&
-              !isOwnRequest &&
-              role === "chairman";
-            return (
-              <div
-                key={row.id}
-                className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-900 dark:ring-slate-800"
-              >
-                <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
-                  <div className="min-w-0 flex-1 space-y-1.5 break-words">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold text-slate-900 dark:text-white">{label}</span>
-                      <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${st.cls}`}>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {requests.map((row) => {
+              const st = statusLabel(row.status);
+              const label = DOC_TYPE_LABELS[row.docType]?.[lang === "mr" ? "mr" : "en"] || row.docType;
+              const refText = row.referenceNo || (isCommittee ? row.reservedRefNo : null);
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  onClick={() => setDetailRow(row)}
+                  className="group flex flex-col justify-between gap-3 rounded-2xl bg-white p-4 text-left shadow-xs ring-1 ring-slate-200/80 transition hover:bg-slate-50/70 hover:ring-indigo-300 dark:bg-slate-900 dark:ring-slate-800 dark:hover:bg-slate-800/70 dark:hover:ring-indigo-500/40"
+                >
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <span className="line-clamp-2 text-sm font-bold leading-snug text-slate-900 dark:text-white">
+                        {label}
+                      </span>
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${st.cls}`}>
                         {st.text}
                       </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {row.requesterName}
+                      </span>
+                      {row.flatNo && <span>· Flat {row.flatNo}</span>}
+                      <span>· {formatDate(row.createdAt, lang)}</span>
+                    </div>
+
+                    <p className="line-clamp-2 text-xs text-slate-500 dark:text-slate-400">
+                      {row.reason}
+                    </p>
+
+                    {row.reviewNote && (
+                      <p className="line-clamp-1 rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-800 dark:bg-sky-500/10 dark:text-sky-300">
+                        {row.status === "changes_requested" ? "Action needed: " : "Note: "}
+                        {row.reviewNote}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] dark:border-slate-800">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                         {row.language === "mr" ? "मराठी" : "EN"}
                       </span>
-                      {(row.referenceNo || (isCommittee && row.reservedRefNo)) && (
-                        <code className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
-                          {row.referenceNo || `Reserved: ${row.reservedRefNo}`}
+                      {refText && (
+                        <code className="rounded-md bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                          {refText}
                         </code>
                       )}
                       {row.pdfIntegrityStatus === "legacy_verified" && (
-                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">
-                          Legacy Verified
+                        <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">
+                          Legacy
                         </span>
                       )}
                       {row.pdfIntegrityStatus === "pdf_missing" && (
-                        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:bg-rose-500/20 dark:text-rose-200">
+                        <span className="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:bg-rose-500/20 dark:text-rose-200">
                           PDF Missing
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-300">
-                      <span className="font-semibold">{row.requesterName}</span>
-                      {row.flatNo ? ` · Flat ${row.flatNo}` : ""}
-                      {" · "}
-                      {formatDate(row.createdAt, lang)}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      <strong className="text-slate-700 dark:text-slate-200">Purpose:</strong> {row.reason}
-                    </p>
-                    {row.duesPaiseAtReview !== null && (
-                      <p className="text-xs">
-                        <span className="text-slate-500 dark:text-slate-400">Dues at check: </span>
-                        <span
-                          className={
-                            row.duesPaiseAtReview > 0
-                              ? "font-semibold text-rose-600 dark:text-rose-400"
-                              : "font-semibold text-emerald-600 dark:text-emerald-400"
-                          }
-                        >
-                          {row.duesPaiseAtReview > 0
-                            ? `${formatCurrency(row.duesPaiseAtReview, lang)} pending`
-                            : "₹0 (Clear)"}
-                        </span>
-                      </p>
-                    )}
-                    {row.reviewNote && (
-                      <p className="text-xs text-sky-700 dark:text-sky-300">
-                        Secretary Note: {row.reviewNote}
-                      </p>
-                    )}
-                    {row.approvedAt && (row.approvedByName || row.approvedBy) && (
-                      <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                        Approved by <strong className="font-semibold">{row.approvedByName || "Chairman"}</strong>
-                        {row.approvedByRole ? ` (${row.approvedByRole})` : ""}
-                        {" · "}
-                        {formatDateTime(row.approvedAt, lang)}
-                        {(row.referenceNo || row.reservedRefNo) && (
-                          <> · Ref <code className="font-mono font-semibold">{row.referenceNo || row.reservedRefNo}</code></>
-                        )}
-                      </p>
-                    )}
-                    {row.rejectReason && (
-                      <p className="text-xs text-rose-600 dark:text-rose-400">
-                        Rejected: {row.rejectReason}
-                      </p>
-                    )}
-                    {row.cancelReason && (
-                      <p className="text-xs text-rose-600 dark:text-rose-400">
-                        Cancelled: {row.cancelReason}
-                      </p>
-                    )}
+                    <span className="font-semibold text-indigo-600 group-hover:underline dark:text-indigo-400">
+                      Details →
+                    </span>
                   </div>
-
-                  <div className="flex w-full flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 sm:w-auto sm:border-t-0 sm:pt-0 dark:border-slate-800 [&>a]:min-h-[36px] [&>button]:min-h-[36px]">
-                    {canReview && (row.status === "pending_review" || row.status === "reviewed") && (
-                      <button
-                        type="button"
-                        onClick={() => openReview(row)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-300"
-                      >
-                        Review
-                      </button>
-                    )}
-                    {canApproveRow && (
-                      <button
-                        type="button"
-                        onClick={() => openApprove(row)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Approve &amp; Issue
-                      </button>
-                    )}
-                    {canReview && !isOwnRequest && (row.status === "pending_review" || row.status === "reviewed") && (
-                      <button
-                        type="button"
-                        onClick={() => setRejectTarget(row)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300"
-                      >
-                        <XCircle className="h-3.5 w-3.5" />
-                        Reject
-                      </button>
-                    )}
-                    {row.pdfKey && row.status !== "cancelled" && row.pdfIntegrityStatus !== "pdf_missing" && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadLetterPdf(row.id, row.referenceNo).catch((err) =>
-                            toast.error(err instanceof Error ? err.message : "Download failed"),
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Download PDF
-                      </button>
-                    )}
-                    {row.verifyToken && (row.status === "issued" || row.status === "cancelled") && (
-                      <a
-                        href={`/verify/${row.verifyToken}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Verify Link
-                      </a>
-                    )}
-                    {row.letterSnapshotJson && (row.status === "issued" || isCommittee) && (
-                      <button
-                        type="button"
-                        disabled={busyId === row.id}
-                        onClick={() => openPreview(row)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        {row.status === "cancelled" ? "View Cancelled" : "View / Print"}
-                      </button>
-                    )}
-                    {(role === "chairman" ||
-                      (row.approvedBy === user?.id &&
-                        row.approvedByRole !== "chairman" &&
-                        (role === "secretary" || role === "treasurer"))) &&
-                      (row.status === "approved" || row.status === "issued") &&
-                      !row.pdfKey &&
-                      row.letterSnapshotJson && (
-                      <button
-                        type="button"
-                        disabled={busyId === row.id}
-                        onClick={() => handleRegeneratePdf(row)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300"
-                      >
-                        <RefreshCw className={`h-3.5 w-3.5 ${busyId === row.id ? "animate-spin" : ""}`} />
-                        Save PDF
-                      </button>
-                    )}
-                    {role === "chairman" && (row.status === "approved" || row.status === "issued") && row.pdfKey && row.letterSnapshotJson && (
-                      <button
-                        type="button"
-                        disabled={busyId === row.id}
-                        onClick={() => {
-                          setRegenTarget(row);
-                          setRegenReason("");
-                        }}
-                        className="inline-flex items-center gap-1 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        Regenerate PDF
-                      </button>
-                    )}
-                    {canReview && (row.status === "approved" || row.status === "issued") && (
-                      <button
-                        type="button"
-                        onClick={() => setCancelTarget(row)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300"
-                      >
-                        <Ban className="h-3.5 w-3.5" />
-                        Cancel
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
+                </button>
+              );
+            })}
+          </div>
           <Pagination pagination={pagination} onPageChange={setPage} />
         </div>
       )}
 
-      {/* Create Request Modal */}
+      {/* Document Detail Modal (all metadata + role-gated actions) */}
+      <Modal
+        open={Boolean(detailRow)}
+        onClose={() => setDetailRow(null)}
+        title={
+          detailRow
+            ? DOC_TYPE_LABELS[detailRow.docType]?.[lang === "mr" ? "mr" : "en"] || detailRow.docType
+            : ""
+        }
+        subtitle={
+          detailRow
+            ? `${detailRow.requesterName}${detailRow.flatNo ? ` · Flat ${detailRow.flatNo}` : ""} · ${formatDate(detailRow.createdAt, lang)}`
+            : ""
+        }
+      >
+        {detailRow && (() => {
+          const row = detailRow;
+          const st = statusLabel(row.status);
+          const isOwnRequest = row.requestedBy === user?.id;
+          const canEditRow =
+            isOwnRequest &&
+            (row.status === "pending_review" ||
+              row.status === "changes_requested" ||
+              row.status === "reviewed");
+          const canApproveRow =
+            (row.status === "pending_review" || row.status === "reviewed") &&
+            !isOwnRequest &&
+            role === "chairman";
+          let parsedDetails: Record<string, string> = {};
+          try {
+            parsedDetails = JSON.parse(row.detailsJson || "{}") as Record<string, string>;
+          } catch {
+            parsedDetails = {};
+          }
+          const detailEntries = Object.entries(parsedDetails).filter(
+            ([k, v]) => k !== "customBody" && v?.trim(),
+          );
+          return (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${st.cls}`}>
+                  {st.text}
+                </span>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  {row.language === "mr" ? "मराठी" : "EN"}
+                </span>
+                {(row.referenceNo || (isCommittee && row.reservedRefNo)) && (
+                  <code className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-xs font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                    {row.referenceNo || `Reserved: ${row.reservedRefNo}`}
+                  </code>
+                )}
+                {row.pdfIntegrityStatus === "legacy_verified" && (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">
+                    Legacy Verified
+                  </span>
+                )}
+                {row.pdfIntegrityStatus === "pdf_missing" && (
+                  <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800 dark:bg-rose-500/20 dark:text-rose-200">
+                    PDF Missing
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-2 rounded-xl bg-slate-50 p-3.5 text-xs dark:bg-slate-800/60">
+                <p className="text-slate-700 dark:text-slate-200">
+                  <strong className="font-semibold">Purpose:</strong> {row.reason}
+                </p>
+                {detailEntries.map(([k, v]) => (
+                  <p key={k} className="break-words text-slate-600 dark:text-slate-300">
+                    <strong className="font-semibold capitalize">{k.replace(/([A-Z])/g, " $1")}:</strong> {v}
+                  </p>
+                ))}
+                {row.duesPaiseAtReview !== null && (
+                  <p>
+                    <strong className="font-semibold text-slate-700 dark:text-slate-200">Dues at check: </strong>
+                    <span
+                      className={
+                        row.duesPaiseAtReview > 0
+                          ? "font-semibold text-rose-600 dark:text-rose-400"
+                          : "font-semibold text-emerald-600 dark:text-emerald-400"
+                      }
+                    >
+                      {row.duesPaiseAtReview > 0
+                        ? `${formatCurrency(row.duesPaiseAtReview, lang)} pending`
+                        : "₹0 (Clear)"}
+                    </span>
+                  </p>
+                )}
+              </div>
+
+              {row.reviewNote && (
+                <div
+                  className={`rounded-xl p-3 text-xs ${
+                    row.status === "changes_requested"
+                      ? "bg-orange-50 text-orange-900 ring-1 ring-orange-200 dark:bg-orange-500/15 dark:text-orange-200 dark:ring-orange-500/30"
+                      : "bg-sky-50 text-sky-900 dark:bg-sky-500/15 dark:text-sky-200"
+                  }`}
+                >
+                  <p className="font-semibold">
+                    {row.status === "changes_requested"
+                      ? "Changes Requested by Committee:"
+                      : "Review Note:"}
+                  </p>
+                  <p className="mt-0.5">{row.reviewNote}</p>
+                </div>
+              )}
+
+              {row.approvedAt && (row.approvedByName || row.approvedBy) && (
+                <p className="text-xs text-emerald-700 dark:text-emerald-300">
+                  Approved by <strong className="font-semibold">{row.approvedByName || "Chairman"}</strong>
+                  {row.approvedByRole ? ` (${row.approvedByRole})` : ""}
+                  {" · "}
+                  {formatDateTime(row.approvedAt, lang)}
+                  {(row.referenceNo || row.reservedRefNo) && (
+                    <> · Ref <code className="font-mono font-semibold">{row.referenceNo || row.reservedRefNo}</code></>
+                  )}
+                </p>
+              )}
+              {row.rejectReason && (
+                <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                  Rejected: {row.rejectReason}
+                </p>
+              )}
+              {row.cancelReason && (
+                <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                  Cancelled: {row.cancelReason}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-800 [&>a]:min-h-[38px] [&>button]:min-h-[38px]">
+                {canEditRow && (
+                  <button
+                    type="button"
+                    onClick={() => openEditRequest(row)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    {row.status === "changes_requested" ? "Edit & Resubmit" : "Edit Request"}
+                  </button>
+                )}
+                {canReview &&
+                  (row.status === "pending_review" ||
+                    row.status === "changes_requested" ||
+                    row.status === "reviewed") && (
+                  <button
+                    type="button"
+                    onClick={() => openReview(row)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-700 hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-300"
+                  >
+                    Review
+                  </button>
+                )}
+                {canApproveRow && (
+                  <button
+                    type="button"
+                    onClick={() => openApprove(row)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Approve &amp; Issue
+                  </button>
+                )}
+                {canReview &&
+                  !isOwnRequest &&
+                  (row.status === "pending_review" ||
+                    row.status === "changes_requested" ||
+                    row.status === "reviewed") && (
+                  <button
+                    type="button"
+                    onClick={() => setRejectTarget(row)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    Reject
+                  </button>
+                )}
+                {row.pdfKey && row.status !== "cancelled" && row.pdfIntegrityStatus !== "pdf_missing" && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadLetterPdf(row.id, row.referenceNo).catch((err) =>
+                        toast.error(err instanceof Error ? err.message : "Download failed"),
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download PDF
+                  </button>
+                )}
+                {row.verifyToken && (row.status === "issued" || row.status === "cancelled") && (
+                  <a
+                    href={`/verify/${row.verifyToken}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Verify Link
+                  </a>
+                )}
+                {row.letterSnapshotJson && (row.status === "issued" || isCommittee) && (
+                  <button
+                    type="button"
+                    disabled={busyId === row.id}
+                    onClick={() => openPreview(row)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    {row.status === "cancelled" ? "View Cancelled" : "View / Print"}
+                  </button>
+                )}
+                {(role === "chairman" ||
+                  (row.approvedBy === user?.id &&
+                    row.approvedByRole !== "chairman" &&
+                    (role === "secretary" || role === "treasurer"))) &&
+                  (row.status === "approved" || row.status === "issued") &&
+                  !row.pdfKey &&
+                  row.letterSnapshotJson && (
+                  <button
+                    type="button"
+                    disabled={busyId === row.id}
+                    onClick={() => handleRegeneratePdf(row)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${busyId === row.id ? "animate-spin" : ""}`} />
+                    Save PDF
+                  </button>
+                )}
+                {role === "chairman" &&
+                  (row.status === "approved" || row.status === "issued") &&
+                  row.pdfKey &&
+                  row.letterSnapshotJson && (
+                  <button
+                    type="button"
+                    disabled={busyId === row.id}
+                    onClick={() => {
+                      setRegenTarget(row);
+                      setRegenReason("");
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Regenerate PDF
+                  </button>
+                )}
+                {canReview && (row.status === "approved" || row.status === "issued") && (
+                  <button
+                    type="button"
+                    onClick={() => setCancelTarget(row)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300"
+                  >
+                    <Ban className="h-3.5 w-3.5" />
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* Create / Edit Request Modal */}
       <Modal
         open={showCreate}
-        onClose={() => setShowCreate(false)}
-        title="Request Society Document / Letter"
+        onClose={() => {
+          setShowCreate(false);
+          setEditingReq(null);
+        }}
+        title={editingReq ? "Edit & Resubmit Document Request" : "Request Society Document / Letter"}
         subtitle={
-          isTenant
-            ? "Tenants can request Residence Proof letters only"
-            : "Your request will be reviewed by Secretary and approved by Chairman"
+          editingReq
+            ? "Update details and resubmit — status resets to Pending Review"
+            : isTenant
+              ? "Tenants can request Residence Proof letters only"
+              : "Your request will be reviewed by Secretary and approved by Chairman"
         }
       >
         <form onSubmit={handleCreate} className="space-y-4">
+          {editingReq?.reviewNote && (
+            <div className="rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs text-orange-900 dark:border-orange-500/30 dark:bg-orange-500/10 dark:text-orange-200">
+              <p className="font-semibold">Committee Note:</p>
+              <p className="mt-0.5">{editingReq.reviewNote}</p>
+            </div>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className={labelCls}>Document Type</label>
               <select
                 value={docType}
                 onChange={(e) => setDocType(e.target.value)}
-                disabled={isTenant}
+                disabled={isTenant || Boolean(editingReq)}
                 className={inputCls}
               >
                 {Object.entries(DOC_TYPE_LABELS)
@@ -957,13 +1174,29 @@ export default function DocumentsPage() {
           </div>
 
           {reqLang === "mr" && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-              <p className="font-semibold">
-                तुम्ही मराठी पत्र निवडले आहे — कृपया कारण, नावे व इतर तपशील मराठीत (देवनागरीत) टाइप करा.
-              </p>
-              <p className="mt-0.5 text-[11px] opacity-90">
-                You selected a Marathi letter — please enter reason, names, and text in Marathi so the printed letterhead reads cleanly in Marathi.
-              </p>
+            <div className="space-y-2.5">
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                <p className="font-semibold">
+                  तुम्ही मराठी पत्र निवडले आहे — कृपया कारण, नावे व इतर तपशील मराठीत (देवनागरीत) टाइप करा.
+                </p>
+                <p className="mt-0.5 text-[11px] opacity-90">
+                  You selected a Marathi letter — please enter reason, names, and text in Marathi so the printed letterhead reads cleanly in Marathi.
+                </p>
+              </div>
+              <div>
+                <label className={labelCls}>सदस्याचे नाव मराठीत / Member Name in Marathi</label>
+                <input
+                  value={memberNameMr}
+                  onChange={(e) => setMemberNameMr(e.target.value)}
+                  placeholder="उदा. रोशन पाटील (प्रोफाइलमध्ये एकदाच सेव्ह करू शकता)"
+                  className={inputCls}
+                />
+                {!memberNameMr.trim() && (
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    रिकामे ठेवल्यास प्रोफाइलमधील मराठी नाव (किंवा इंग्रजी नाव) वापरले जाईल.
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
@@ -1181,7 +1414,11 @@ export default function DocumentsPage() {
               disabled={submitting}
               className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
-              {submitting ? "Submitting..." : "Submit Request"}
+              {submitting
+                ? "Submitting..."
+                : editingReq
+                  ? "Save & Resubmit"
+                  : "Submit Request"}
             </button>
           </div>
         </form>
@@ -1211,6 +1448,22 @@ export default function DocumentsPage() {
               {reviewLiveDues > 0
                 ? `${formatCurrency(reviewLiveDues, lang)} pending`
                 : "₹0 (No pending dues)"}
+            </div>
+          )}
+          {reviewTarget?.language === "mr" && (
+            <div>
+              <label className={labelCls}>सदस्याचे नाव मराठीत / Member Name in Marathi</label>
+              <input
+                value={reviewMemberNameMr}
+                onChange={(e) => setReviewMemberNameMr(e.target.value)}
+                placeholder="उदा. रोशन पाटील"
+                className={inputCls}
+              />
+              {(!reviewMemberNameMr.trim() || looksEnglishOnly(reviewMemberNameMr)) && (
+                <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                  मराठी पत्रासाठी सदस्याचे नाव देवनागरीत तपासा (अन्यथा इंग्रजी नाव छापले जाईल).
+                </p>
+              )}
             </div>
           )}
           <div>
@@ -1246,7 +1499,7 @@ export default function DocumentsPage() {
               )}
             </div>
           )}
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
               onClick={() => setReviewTarget(null)}
@@ -1255,9 +1508,17 @@ export default function DocumentsPage() {
               Cancel
             </button>
             <button
+              type="button"
+              disabled={Boolean(busyId)}
+              onClick={() => void handleSaveReview(undefined, true)}
+              className="rounded-xl bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
+            >
+              Send Back for Changes
+            </button>
+            <button
               type="submit"
               disabled={Boolean(busyId)}
-              className="rounded-xl bg-sky-600 px-5 py-2 text-xs font-semibold text-white hover:bg-sky-700"
+              className="rounded-xl bg-sky-600 px-5 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
             >
               Mark Reviewed
             </button>
@@ -1323,6 +1584,22 @@ export default function DocumentsPage() {
             </div>
           )}
 
+          {approveTarget?.language === "mr" && (
+            <div>
+              <label className={labelCls}>सदस्याचे नाव मराठीत / Member Name in Marathi</label>
+              <input
+                value={approveMemberNameMr}
+                onChange={(e) => setApproveMemberNameMr(e.target.value)}
+                placeholder="उदा. रोशन पाटील"
+                className={inputCls}
+              />
+              {(!approveMemberNameMr.trim() || looksEnglishOnly(approveMemberNameMr)) && (
+                <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                  मराठी पत्रासाठी सदस्याचे नाव देवनागरीत तपासा (अन्यथा इंग्रजी नाव छापले जाईल).
+                </p>
+              )}
+            </div>
+          )}
           {approveTarget &&
             (approveTarget.docType === "general" || approveTarget.docType === "other") && (
               <div>
@@ -1574,6 +1851,9 @@ export default function DocumentsPage() {
               position: "fixed",
               left: "-10000px",
               top: 0,
+              width: "794px",
+              minWidth: "794px",
+              maxWidth: "794px",
               zIndex: -1,
               pointerEvents: "none",
             }}

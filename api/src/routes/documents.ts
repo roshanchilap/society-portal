@@ -318,6 +318,7 @@ async function getOfficeBearers(db: DrizzleD1Database, societyId: string) {
     .select({
       role: societyMembers.role,
       name: users.name,
+      nameMr: users.nameMr,
     })
     .from(societyMembers)
     .innerJoin(users, eq(societyMembers.userId, users.id))
@@ -328,11 +329,27 @@ async function getOfficeBearers(db: DrizzleD1Database, societyId: string) {
         eq(users.status, "active"),
       ),
     );
-  const map: { chairman?: string; secretary?: string; treasurer?: string } = {};
+  const map: {
+    chairman?: string;
+    secretary?: string;
+    treasurer?: string;
+    chairmanMr?: string;
+    secretaryMr?: string;
+    treasurerMr?: string;
+  } = {};
   for (const r of rows) {
-    if (r.role === "chairman" && !map.chairman) map.chairman = r.name;
-    if (r.role === "secretary" && !map.secretary) map.secretary = r.name;
-    if (r.role === "treasurer" && !map.treasurer) map.treasurer = r.name;
+    if (r.role === "chairman" && !map.chairman) {
+      map.chairman = r.name;
+      if (r.nameMr) map.chairmanMr = r.nameMr;
+    }
+    if (r.role === "secretary" && !map.secretary) {
+      map.secretary = r.name;
+      if (r.nameMr) map.secretaryMr = r.nameMr;
+    }
+    if (r.role === "treasurer" && !map.treasurer) {
+      map.treasurer = r.name;
+      if (r.nameMr) map.treasurerMr = r.nameMr;
+    }
   }
   return map;
 }
@@ -514,6 +531,7 @@ documentRoutes.get("/", async (c) => {
       flatNo: flats.flatNo,
       requestedBy: documentRequests.requestedBy,
       requesterName: users.name,
+      requesterNameMr: users.nameMr,
       docType: documentRequests.docType,
       language: documentRequests.language,
       reason: documentRequests.reason,
@@ -586,6 +604,7 @@ documentRoutes.get("/:id", async (c) => {
       flatNo: flats.flatNo,
       requestedBy: documentRequests.requestedBy,
       requesterName: users.name,
+      requesterNameMr: users.nameMr,
       docType: documentRequests.docType,
       language: documentRequests.language,
       reason: documentRequests.reason,
@@ -790,16 +809,16 @@ documentRoutes.post("/", async (c) => {
   return c.json({ request: created }, 201);
 });
 
-/* ---------------- SECRETARY REVIEW ---------------- */
+/* ---------------- MEMBER EDIT / RESUBMIT REQUEST ---------------- */
 
-documentRoutes.post("/:id/review", requireRole("chairman", "secretary"), async (c) => {
+documentRoutes.patch("/:id", async (c) => {
   const auth = c.get("auth");
   const id = c.req.param("id");
   const body = await c.req.json<{
-    reviewNote?: string;
-    customBody?: string;
+    language?: "en" | "mr";
+    reason?: string;
     details?: Record<string, string>;
-  }>().catch(() => ({} as { reviewNote?: string; customBody?: string; details?: Record<string, string> }));
+  }>().catch(() => ({} as { language?: "en" | "mr"; reason?: string; details?: Record<string, string> }));
 
   const db = drizzle(c.env.DB);
   const [reqRow] = await db
@@ -810,8 +829,137 @@ documentRoutes.post("/:id/review", requireRole("chairman", "secretary"), async (
   if (!reqRow) {
     return c.json({ error: "NOT_FOUND", message: "Document request not found" }, 404);
   }
-  if (reqRow.status !== "pending_review" && reqRow.status !== "reviewed") {
+  if (reqRow.requestedBy !== auth.sub) {
+    return c.json({ error: "FORBIDDEN", message: "Only the requester can edit their document request" }, 403);
+  }
+  if (
+    reqRow.status !== "pending_review" &&
+    reqRow.status !== "changes_requested" &&
+    reqRow.status !== "reviewed"
+  ) {
+    return c.json(
+      { error: "CONFLICT", message: "Approved, issued, rejected, or cancelled requests cannot be edited" },
+      409,
+    );
+  }
+
+  const nextReason = body.reason !== undefined ? body.reason.trim() : reqRow.reason;
+  if (!nextReason || nextReason.length > 500) {
+    return c.json({ error: "BAD_REQUEST", message: "Reason is required (max 500 characters)" }, 400);
+  }
+  const nextLanguage: "en" | "mr" =
+    body.language === "mr" || body.language === "en"
+      ? body.language
+      : reqRow.language === "mr"
+        ? "mr"
+        : "en";
+
+  let detailsObj: Record<string, string> = {};
+  try {
+    detailsObj = JSON.parse(reqRow.detailsJson || "{}") as Record<string, string>;
+  } catch {
+    detailsObj = {};
+  }
+  if (body.details && typeof body.details === "object") {
+    detailsObj = {};
+    for (const [k, v] of Object.entries(body.details)) {
+      if (typeof v === "string" && v.trim()) {
+        detailsObj[k.slice(0, 40)] = v.trim().slice(0, 2000);
+      }
+    }
+  }
+
+  const liveDuesPaise = await computeFlatDuesPaise(db, auth.societyId, reqRow.flatId);
+  const now = nowIso();
+  const [updated] = await db
+    .update(documentRequests)
+    .set({
+      language: nextLanguage,
+      reason: nextReason,
+      detailsJson: JSON.stringify(detailsObj),
+      status: "pending_review",
+      duesPaiseAtReview: liveDuesPaise,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(documentRequests.societyId, auth.societyId),
+        eq(documentRequests.id, id),
+        inArray(documentRequests.status, ["pending_review", "changes_requested", "reviewed"]),
+      ),
+    )
+    .returning();
+  if (!updated) {
+    return c.json({ error: "CONFLICT", message: "Request state changed; please refresh" }, 409);
+  }
+
+  await writeAuditLog(db, {
+    societyId: auth.societyId,
+    userId: auth.sub,
+    action: "document.request_update",
+    entity: "document_request",
+    entityId: id,
+    diff: { actorRole: auth.role, docType: reqRow.docType, language: nextLanguage, reason: nextReason },
+  });
+
+  const label = DOC_TYPE_LABELS[reqRow.docType]?.en || reqRow.docType;
+  const targets = await getActiveRoleUserIds(db, auth.societyId, ["chairman", "secretary"], auth.sub);
+  if (targets.length > 0) {
+    schedulePush(
+      c,
+      sendPushToUsers(c.env, auth.societyId, targets, {
+        title: `Document Request Updated: ${label}`,
+        body: nextReason.slice(0, 120),
+        url: "/documents",
+        tag: `doc-upd-${id}`,
+      }),
+    );
+  }
+
+  return c.json({ request: updated });
+});
+
+/* ---------------- SECRETARY REVIEW / SEND BACK FOR CHANGES ---------------- */
+
+documentRoutes.post("/:id/review", requireRole("chairman", "secretary"), async (c) => {
+  const auth = c.get("auth");
+  const id = c.req.param("id");
+  const body = await c.req.json<{
+    reviewNote?: string;
+    customBody?: string;
+    details?: Record<string, string>;
+    requestChanges?: boolean;
+  }>().catch(
+    () =>
+      ({} as {
+        reviewNote?: string;
+        customBody?: string;
+        details?: Record<string, string>;
+        requestChanges?: boolean;
+      }),
+  );
+
+  const db = drizzle(c.env.DB);
+  const [reqRow] = await db
+    .select()
+    .from(documentRequests)
+    .where(and(eq(documentRequests.societyId, auth.societyId), eq(documentRequests.id, id)))
+    .limit(1);
+  if (!reqRow) {
+    return c.json({ error: "NOT_FOUND", message: "Document request not found" }, 404);
+  }
+  if (
+    reqRow.status !== "pending_review" &&
+    reqRow.status !== "changes_requested" &&
+    reqRow.status !== "reviewed"
+  ) {
     return c.json({ error: "CONFLICT", message: "Only pending/reviewed requests can be reviewed" }, 409);
+  }
+  if (body.requestChanges && !body.reviewNote?.trim()) {
+    return c.json(
+      { error: "BAD_REQUEST", message: "Please enter a note explaining what changes the member should make." },
+      400,
+    );
   }
 
   let detailsObj: Record<string, string> = {};
@@ -840,12 +988,13 @@ documentRoutes.post("/:id/review", requireRole("chairman", "secretary"), async (
     }
   }
 
+  const nextStatus = body.requestChanges ? "changes_requested" : "reviewed";
   const liveDuesPaise = await computeFlatDuesPaise(db, auth.societyId, reqRow.flatId);
   const now = nowIso();
   const [updated] = await db
     .update(documentRequests)
     .set({
-      status: "reviewed",
+      status: nextStatus,
       reviewNote: body.reviewNote?.trim() || reqRow.reviewNote || null,
       detailsJson: JSON.stringify(detailsObj),
       duesPaiseAtReview: liveDuesPaise,
@@ -857,7 +1006,7 @@ documentRoutes.post("/:id/review", requireRole("chairman", "secretary"), async (
       and(
         eq(documentRequests.societyId, auth.societyId),
         eq(documentRequests.id, id),
-        inArray(documentRequests.status, ["pending_review", "reviewed"]),
+        inArray(documentRequests.status, ["pending_review", "changes_requested", "reviewed"]),
       ),
     )
     .returning();
@@ -868,24 +1017,38 @@ documentRoutes.post("/:id/review", requireRole("chairman", "secretary"), async (
   await writeAuditLog(db, {
     societyId: auth.societyId,
     userId: auth.sub,
-    action: "document.request_review",
+    action: body.requestChanges ? "document.request_changes" : "document.request_review",
     entity: "document_request",
     entityId: id,
     diff: { actorRole: auth.role, docType: reqRow.docType, amountPaise: liveDuesPaise, note: body.reviewNote?.trim() || null },
   });
 
   const label = DOC_TYPE_LABELS[reqRow.docType]?.en || reqRow.docType;
-  const chairIds = await getActiveRoleUserIds(db, auth.societyId, ["chairman"], auth.sub);
-  if (chairIds.length > 0) {
-    schedulePush(
-      c,
-      sendPushToUsers(c.env, auth.societyId, chairIds, {
-        title: `Document Ready for Approval: ${label}`,
-        body: body.reviewNote?.trim() || `Dues checked: ₹${(liveDuesPaise / 100).toLocaleString("en-IN")}`,
-        url: "/documents",
-        tag: `doc-rev-${id}`,
-      }),
-    );
+  if (body.requestChanges) {
+    if (reqRow.requestedBy !== auth.sub) {
+      schedulePush(
+        c,
+        sendPushToUsers(c.env, auth.societyId, [reqRow.requestedBy], {
+          title: `Changes Requested: ${label}`,
+          body: body.reviewNote!.trim().slice(0, 120),
+          url: "/documents",
+          tag: `doc-chg-${id}`,
+        }),
+      );
+    }
+  } else {
+    const chairIds = await getActiveRoleUserIds(db, auth.societyId, ["chairman"], auth.sub);
+    if (chairIds.length > 0) {
+      schedulePush(
+        c,
+        sendPushToUsers(c.env, auth.societyId, chairIds, {
+          title: `Document Ready for Approval: ${label}`,
+          body: body.reviewNote?.trim() || `Dues checked: ₹${(liveDuesPaise / 100).toLocaleString("en-IN")}`,
+          url: "/documents",
+          tag: `doc-rev-${id}`,
+        }),
+      );
+    }
   }
 
   return c.json({ request: updated, liveDuesPaise });
@@ -899,7 +1062,8 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
   const body = await c.req.json<{
     duesOverrideReason?: string;
     customBody?: string;
-  }>().catch(() => ({} as { duesOverrideReason?: string; customBody?: string }));
+    memberNameMr?: string;
+  }>().catch(() => ({} as { duesOverrideReason?: string; customBody?: string; memberNameMr?: string }));
 
   const db = drizzle(c.env.DB);
   const [reqRow] = await db
@@ -975,8 +1139,8 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
       .from(societies)
       .where(eq(societies.id, auth.societyId))
       .limit(1),
-    db.select({ name: users.name }).from(users).where(eq(users.id, reqRow.requestedBy)).limit(1),
-    db.select({ name: users.name }).from(users).where(eq(users.id, auth.sub)).limit(1),
+    db.select({ name: users.name, nameMr: users.nameMr }).from(users).where(eq(users.id, reqRow.requestedBy)).limit(1),
+    db.select({ name: users.name, nameMr: users.nameMr }).from(users).where(eq(users.id, auth.sub)).limit(1),
     reqRow.flatId
       ? db.select({ flatNo: flats.flatNo }).from(flats).where(eq(flats.id, reqRow.flatId)).limit(1)
       : Promise.resolve([]),
@@ -1011,13 +1175,24 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
   if (body.customBody !== undefined && body.customBody.trim()) {
     detailsObj.customBody = body.customBody.trim().slice(0, 4000);
   }
+  if (body.memberNameMr !== undefined) {
+    if (body.memberNameMr.trim()) {
+      detailsObj.memberNameMr = body.memberNameMr.trim().slice(0, 120);
+    } else {
+      delete detailsObj.memberNameMr;
+    }
+  }
 
   const socDisplayName = language === "mr" && lh.nameMr ? lh.nameMr : lh.nameEn || soc.name;
+  const letterMemberName =
+    language === "mr"
+      ? detailsObj.memberNameMr?.trim() || requesterUser?.nameMr?.trim() || requesterUser?.name || "Member"
+      : requesterUser?.name || "Member";
   const tpl = buildLetterTemplate({
     docType: reqRow.docType as DocumentType,
     language,
     societyName: socDisplayName,
-    memberName: requesterUser?.name || "Member",
+    memberName: letterMemberName,
     flatNo: flatRow?.flatNo || "",
     reason: reqRow.reason,
     details: detailsObj,
@@ -1057,7 +1232,7 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
       docType: reqRow.docType,
       language,
       flatNo: flatRow?.flatNo || "",
-      memberName: requesterUser?.name || "Member",
+      memberName: letterMemberName,
       reason: reqRow.reason,
       heading: tpl.heading,
       subject: tpl.subject,
@@ -1078,9 +1253,18 @@ documentRoutes.post("/:id/approve", requireRole("chairman", "secretary", "treasu
       },
       letterhead: lh,
       signatories: {
-        chairman: officeBearers.chairman || "",
-        secretary: officeBearers.secretary || "",
-        treasurer: officeBearers.treasurer || "",
+        chairman:
+          language === "mr"
+            ? officeBearers.chairmanMr || officeBearers.chairman || ""
+            : officeBearers.chairman || "",
+        secretary:
+          language === "mr"
+            ? officeBearers.secretaryMr || officeBearers.secretary || ""
+            : officeBearers.secretary || "",
+        treasurer:
+          language === "mr"
+            ? officeBearers.treasurerMr || officeBearers.treasurer || ""
+            : officeBearers.treasurer || "",
       },
     };
     const snapshotJson = JSON.stringify(snapshot);
@@ -1660,7 +1844,7 @@ documentRoutes.post("/:id/reject", requireRole("chairman", "secretary"), async (
       and(
         eq(documentRequests.societyId, auth.societyId),
         eq(documentRequests.id, id),
-        inArray(documentRequests.status, ["pending_review", "reviewed"]),
+        inArray(documentRequests.status, ["pending_review", "changes_requested", "reviewed"]),
       ),
     )
     .returning();

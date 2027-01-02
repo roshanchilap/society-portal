@@ -15,6 +15,7 @@ interface MemberRow {
   id: string;
   userId?: string;
   name: string;
+  nameMr?: string | null;
   avatarKey?: string | null;
   role: Role;
   flatNo: string | null;
@@ -47,6 +48,7 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
 
   const [showAdd, setShowAdd] = useState(false);
   const [mName, setMName] = useState("");
+  const [mNameMr, setMNameMr] = useState("");
   const [mMobile, setMMobile] = useState("");
   const [mRole, setMRole] = useState<Role>("owner");
   const [mFlatId, setMFlatId] = useState("");
@@ -55,6 +57,7 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
   const [deleteTarget, setDeleteTarget] = useState<MemberRow | null>(null);
   const [editTarget, setEditTarget] = useState<MemberRow | null>(null);
   const [editName, setEditName] = useState("");
+  const [editNameMr, setEditNameMr] = useState("");
   const [editMobile, setEditMobile] = useState("");
   const [editPassword, setEditPassword] = useState("");
   const [editRole, setEditRole] = useState<Role>("owner");
@@ -108,6 +111,7 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
         method: "POST",
         body: JSON.stringify({
           name: mName,
+          nameMr: mNameMr.trim() || null,
           mobile: normalized,
           role: mRole,
           flatId: mFlatId || null,
@@ -120,6 +124,7 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
           : t("members.toastAdded"),
       );
       setMName("");
+      setMNameMr("");
       setMMobile("");
       setMFlatId("");
       setMPassword("");
@@ -145,6 +150,7 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
   function openEdit(m: MemberRow) {
     setEditTarget(m);
     setEditName(m.name);
+    setEditNameMr(m.nameMr || "");
     setEditMobile(m.mobile || "");
     setEditPassword("");
     setEditRole(m.role);
@@ -165,6 +171,7 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
         method: "PATCH",
         body: JSON.stringify({
           name: editName,
+          nameMr: editNameMr.trim() || null,
           ...(normalized ? { mobile: normalized } : {}),
           ...(editPassword.trim() ? { newPassword: editPassword.trim() } : {}),
           role: editRole,
@@ -251,6 +258,15 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
                 value={mName}
                 onChange={(e) => setMName(e.target.value)}
                 placeholder="Full name"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Name in Marathi (optional)</label>
+              <input
+                value={mNameMr}
+                onChange={(e) => setMNameMr(e.target.value)}
+                placeholder="उदा. रोशन पाटील"
                 className={inputCls}
               />
             </div>
@@ -482,7 +498,14 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
                                 .toUpperCase()
                             )}
                           </div>
-                          <span>{m.name}</span>
+                          <div>
+                            <span className="block">{m.name}</span>
+                            {m.nameMr && (
+                              <span className="block text-[11px] font-normal text-slate-400">
+                                {m.nameMr}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3.5 text-slate-600 dark:text-slate-300">
@@ -572,6 +595,18 @@ export default function MembersPage({ embedded = false }: { embedded?: boolean }
                 required
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-transparent px-3 py-2 text-sm dark:border-slate-700"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400">
+                Name in Marathi / मराठीतील नाव (optional)
+              </label>
+              <input
+                value={editNameMr}
+                onChange={(e) => setEditNameMr(e.target.value)}
+                placeholder="उदा. रोशन पाटील"
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-transparent px-3 py-2 text-sm dark:border-slate-700"
               />
             </div>

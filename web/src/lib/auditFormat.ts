@@ -90,6 +90,8 @@ const ACTION_LABELS: Record<string, { en: string; mr: string }> = {
   "member.add": { en: "Member Added", mr: "सभासद जोडला" },
   "document.legacy_pdf_verified": { en: "Legacy Letter PDF Verified", mr: "जुन्या पत्राची PDF पडताळणी" },
   "document.legacy_pdf_missing": { en: "Legacy Letter PDF Missing", mr: "जुन्या पत्राची PDF गहाळ" },
+  "document.request_update": { en: "Document Request Updated", mr: "कागदपत्र विनंती अद्ययावत" },
+  "document.request_changes": { en: "Changes Requested on Document", mr: "कागदपत्र विनंतीत बदल सुचवले" },
   "member.update": { en: "Member Updated", mr: "सभासद माहिती बदलली" },
   "member.password_reset": { en: "Member Password Reset", mr: "सभासद पासवर्ड रीसेट" },
   "member.delete": { en: "Member Removed", mr: "सभासद काढला" },

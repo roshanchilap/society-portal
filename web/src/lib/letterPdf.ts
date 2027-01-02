@@ -109,6 +109,8 @@ export async function generateLetterPdfBlob(
     const dataUrl = await toJpeg(targets[i], {
       quality: 0.93,
       pixelRatio: 2,
+      width: 794,
+      height: 1123,
       backgroundColor: "#ffffff",
       cacheBust: true,
     });

@@ -63,6 +63,7 @@ export const users = sqliteTable("users", {
   id: text("id").primaryKey(),
   mobile: text("mobile").notNull().unique(),
   name: text("name").notNull(),
+  nameMr: text("name_mr"),
   passwordHash: text("password_hash").notNull(),
   avatarKey: text("avatar_key"),
   isSuperadmin: integer("is_superadmin", { mode: "boolean" }).notNull().default(false),

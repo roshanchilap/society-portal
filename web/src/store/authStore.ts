@@ -32,6 +32,7 @@ export const COMMITTEE_DIRECTORY_ROLES: readonly Role[] = [
 interface AuthUser {
   id: string;
   name: string;
+  nameMr?: string | null;
   mobile: string;
   avatarKey?: string | null;
   mustChangePassword?: boolean;

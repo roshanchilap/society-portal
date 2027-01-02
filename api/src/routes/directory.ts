@@ -715,6 +715,7 @@ directoryRoutes.get("/members", async (c) => {
         id: societyMembers.id,
         userId: users.id,
         name: users.name,
+        nameMr: users.nameMr,
         mobile: users.mobile,
         avatarKey: users.avatarKey,
         role: societyMembers.role,
@@ -767,6 +768,7 @@ directoryRoutes.get("/members", async (c) => {
   const activeRows = rows.map((r) => ({
     id: r.id,
     name: r.name,
+    nameMr: r.nameMr,
     avatarKey: r.avatarKey,
     role: r.role,
     flatNo: r.flatNo,
@@ -789,6 +791,7 @@ directoryRoutes.post(
     const auth = c.get("auth");
     const body = await c.req.json<{
       name?: string;
+      nameMr?: string | null;
       mobile?: string;
       role?: Role;
       flatId?: string | null;
@@ -796,6 +799,7 @@ directoryRoutes.post(
     }>();
 
     const name = body.name?.trim();
+    const nameMr = body.nameMr?.trim() ? body.nameMr.trim().slice(0, 120) : null;
     const mobile = normalizeIndianMobile(body.mobile);
     const role: Role = body.role ?? "owner";
 
@@ -836,6 +840,7 @@ directoryRoutes.post(
         id: userId,
         mobile,
         name,
+        nameMr,
         passwordHash: await hashPassword(rawPass),
         mustChangePassword: !body.password?.trim(),
         status: "active",
@@ -965,6 +970,7 @@ directoryRoutes.patch(
       flatId?: string | null;
       role?: Role;
       name?: string;
+      nameMr?: string | null;
       mobile?: string;
       newPassword?: string;
     }>();
@@ -1040,12 +1046,21 @@ directoryRoutes.patch(
     }
 
     const [targetUser] = await db
-      .select({ name: users.name, mobile: users.mobile })
+      .select({ name: users.name, nameMr: users.nameMr, mobile: users.mobile })
       .from(users)
       .where(eq(users.id, target.userId))
       .limit(1);
 
+    const nextNameMrParam =
+      body.nameMr !== undefined
+        ? body.nameMr?.trim()
+          ? body.nameMr.trim().slice(0, 120)
+          : null
+        : undefined;
     const changedFields: string[] = [];
+    if (nextNameMrParam !== undefined && nextNameMrParam !== targetUser?.nameMr) {
+      changedFields.push("nameMr");
+    }
     if (body.mobile !== undefined) {
       const normalized = normalizeIndianMobile(body.mobile);
       if (!normalized) {
@@ -1066,11 +1081,21 @@ directoryRoutes.patch(
       if (body.name?.trim() && body.name.trim() !== targetUser?.name) changedFields.push("name");
       await db
         .update(users)
-        .set({ mobile: normalized, ...(body.name?.trim() ? { name: body.name.trim() } : {}) })
+        .set({
+          mobile: normalized,
+          ...(body.name?.trim() ? { name: body.name.trim() } : {}),
+          ...(nextNameMrParam !== undefined ? { nameMr: nextNameMrParam } : {}),
+        })
         .where(eq(users.id, target.userId));
-    } else if (body.name?.trim()) {
-      if (body.name.trim() !== targetUser?.name) changedFields.push("name");
-      await db.update(users).set({ name: body.name.trim() }).where(eq(users.id, target.userId));
+    } else if (body.name?.trim() || nextNameMrParam !== undefined) {
+      if (body.name?.trim() && body.name.trim() !== targetUser?.name) changedFields.push("name");
+      await db
+        .update(users)
+        .set({
+          ...(body.name?.trim() ? { name: body.name.trim() } : {}),
+          ...(nextNameMrParam !== undefined ? { nameMr: nextNameMrParam } : {}),
+        })
+        .where(eq(users.id, target.userId));
     }
 
     if (COMMITTEE_ROLES.includes(target.role as Role) && !COMMITTEE_ROLES.includes(nextRole)) {
@@ -1669,7 +1694,7 @@ directoryRoutes.get("/notifications", async (c) => {
       and(
         eq(documentRequests.societyId, auth.societyId),
         eq(documentRequests.requestedBy, auth.sub),
-        inArray(documentRequests.status, ["reviewed", "approved", "issued", "rejected", "cancelled"]),
+        inArray(documentRequests.status, ["changes_requested", "reviewed", "approved", "issued", "rejected", "cancelled"]),
       ),
     )
     .orderBy(desc(documentRequests.updatedAt))
@@ -1684,7 +1709,12 @@ directoryRoutes.get("/notifications", async (c) => {
       title: `Your letter: ${d.docType.replace(/_/g, " ")}`,
       subtitle: `${d.status.replace(/_/g, " ")}${ref ? ` · ${ref}` : ""}`,
       to: "/documents",
-      unread: d.status === "approved" || d.status === "issued" || d.status === "rejected" || d.status === "cancelled",
+      unread:
+        d.status === "changes_requested" ||
+        d.status === "approved" ||
+        d.status === "issued" ||
+        d.status === "rejected" ||
+        d.status === "cancelled",
       createdAt: d.updatedAt,
     });
   }
